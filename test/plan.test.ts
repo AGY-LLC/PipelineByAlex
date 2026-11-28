@@ -265,9 +265,9 @@ const sentryOptions = {
 };
 function stagingSentryConfig() {
   const config = cfg();
-  config.targets["migrate-staging"] = { type: "prisma-migrate", dir: "server", environment: "staging" };
+  config.targets["migrate-staging"] = { type: "prisma-migrate", dir: "server", environment: "staging", render_sql: false };
   config.targets["web-staging"] = {
-    type: "vercel", mode: "cli", dir: ".", target: "staging",
+    type: "vercel", mode: "cli", dir: ".", target: "staging", prod: false,
     environment: "staging", health: "https://test.nisatsu.app/api/health",
   };
   config.deploy.staging = { on: "push", needs_ci: ["server"], order: ["migrate-staging", "web-staging"] };
