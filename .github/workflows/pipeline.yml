@@ -17,6 +17,10 @@ on:
         description: Path to the declarative config in the caller repo.
         type: string
         default: pba.yml
+      nisatsu_staging_sentry:
+        description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
+        type: boolean
+        default: false
     secrets:
       PBA_READ_TOKEN:
         description: Optional token for a private PipelineByAlex repository.
@@ -50,6 +54,7 @@ jobs:
       deploy_enabled: ${{ steps.p.outputs.deploy_enabled }}
       deploy_environment: ${{ steps.p.outputs.deploy_environment }}
       deploy_script: ${{ steps.p.outputs.deploy_script }}
+      deploy_after_sentry_build: ${{ steps.p.outputs.deploy_after_sentry_build }}
       deploy_needs_db: ${{ steps.p.outputs.deploy_needs_db }}
       deploy_pnpm: ${{ steps.p.outputs.deploy_pnpm }}
     steps:
@@ -96,6 +101,8 @@ jobs:
 
       - name: Plan
         id: p
+        env:
+          PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
         # event + base-ref let the interpreter decide which gates apply (e.g. a
         # PR-only append-only check, or a preflight scoped to PRs into staging).
         run: >-
@@ -326,3 +333,25 @@ jobs:
           node-version: 22
       - name: Deploy
         run: ${{ needs.plan.outputs.deploy_script }}
+      - name: Build Nisatsu staging with Sentry source maps
+        if: >-
+          ${{ needs.plan.outputs.deploy_after_sentry_build != ''
+              && inputs.nisatsu_staging_sentry
+              && github.repository == 'AGY-LLC/nisatsu'
+              && github.event_name == 'push'
+              && github.ref == 'refs/heads/staging'
+              && needs.plan.outputs.deploy_environment == 'staging' }}
+        env:
+          # Supply only as a secret in the caller repository's staging Environment.
+          # Not inherited by pull, prior migration, deploy, or runtime settings.
+          SENTRY_AUTH_TOKEN: ${{ secrets.NISATSU_STAGING_SENTRY_AUTH_TOKEN }}
+        run: vercel build --target=staging --token="$VERCEL_TOKEN"
+      - name: Deploy prebuilt Nisatsu staging
+        if: >-
+          ${{ needs.plan.outputs.deploy_after_sentry_build != ''
+              && inputs.nisatsu_staging_sentry
+              && github.repository == 'AGY-LLC/nisatsu'
+              && github.event_name == 'push'
+              && github.ref == 'refs/heads/staging'
+              && needs.plan.outputs.deploy_environment == 'staging' }}
+        run: ${{ needs.plan.outputs.deploy_after_sentry_build }}

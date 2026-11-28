@@ -257,3 +257,54 @@ test("prisma-migrate render_sql prints the pending diff before applying", () => 
   const deployIdx = d.script.indexOf("db:migrate:deploy");
   assert.ok(diffIdx >= 0 && deployIdx > diffIdx, "diff must render before deploy");
 });
+
+const sentryOptions = {
+  repository: "AGY-LLC/nisatsu",
+  event: "push",
+  nisatsuStagingSentry: true,
+};
+function stagingSentryConfig() {
+  const config = cfg();
+  config.targets["migrate-staging"] = { type: "prisma-migrate", dir: "server", environment: "staging" };
+  config.targets["web-staging"] = {
+    type: "vercel", mode: "cli", dir: ".", target: "staging",
+    environment: "staging", health: "https://test.nisatsu.app/api/health",
+  };
+  config.deploy.staging = { on: "push", needs_ci: ["server"], order: ["migrate-staging", "web-staging"] };
+  return config;
+}
+
+test("Sentry opt-in splits only the Nisatsu staging deployment around Vercel build", () => {
+  const plan = buildPlan(stagingSentryConfig(), "refs/heads/staging", sentryOptions).deploy;
+  assert.equal(plan.environment, "staging");
+  assert.ok(plan.needs_db);
+  assert.match(plan.script, /Migrate database[\s\S]*vercel pull --yes --environment=staging/);
+  assert.doesNotMatch(plan.script, /vercel build|vercel deploy|SENTRY/);
+  assert.ok(plan.afterSentryBuild);
+  assert.match(plan.afterSentryBuild, /vercel deploy --prebuilt --target=staging/);
+  assert.match(plan.afterSentryBuild, /https:\/\/test\.nisatsu\.app\/api\/health/);
+  assert.doesNotMatch(plan.afterSentryBuild, /vercel pull|vercel build|Migrate database|SENTRY/);
+});
+
+test("Sentry opt-in has no effect for no opt-in, other repos, non-push events, and main", () => {
+  const config = stagingSentryConfig();
+  for (const opts of [
+    {}, { ...sentryOptions, nisatsuStagingSentry: false },
+    { ...sentryOptions, repository: "AGY-LLC/daydump" },
+    { ...sentryOptions, event: "pull_request" },
+  ]) {
+    const plan = buildPlan(config, "refs/heads/staging", opts).deploy;
+    assert.equal(plan.afterSentryBuild, undefined);
+    assert.match(plan.script, /vercel build --target=staging/);
+  }
+  assert.equal(buildPlan(config, "refs/heads/main", sentryOptions).deploy.afterSentryBuild, undefined);
+});
+
+test("Sentry opt-in fails planning before deploy if the target or Environment changes", () => {
+  const config = stagingSentryConfig();
+  config.targets["migrate-staging"]!.environment = "production";
+  assert.throws(() => buildPlan(config, "refs/heads/staging", sentryOptions), /staging GitHub Environment/);
+  config.targets["migrate-staging"]!.environment = "staging";
+  config.deploy.staging!.order.reverse();
+  assert.throws(() => buildPlan(config, "refs/heads/staging", sentryOptions), /final web-staging CLI target/);
+});
