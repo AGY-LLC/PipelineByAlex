@@ -262,3 +262,25 @@ CI files, have **`pba generate` emit the ~10-line caller** from `pba.yml`, while
 the heavy logic lives in `agy-ci` reusable workflows. You get declarative
 single-file authoring **and** GitHub-native centralization — and no drift
 problem, because the caller is trivial and stable.
+
+## Nisatsu staging Sentry source maps
+
+This path is off by default. To try it, the Nisatsu caller must pin both the
+reusable `pipeline.yml` and its `pba_ref` to the same reviewed revision and pass
+`nisatsu_staging_sentry: true`. It applies only on a push to
+`AGY-LLC/nisatsu:staging`, with the existing staging GitHub Environment and its
+root-level, final `web-staging` Vercel CLI deploy target.
+
+Store a dedicated Sentry CI org token with the least privileges required for
+source-map upload as `NISATSU_STAGING_SENTRY_AUTH_TOKEN` **only** in the Nisatsu
+repository's `staging` GitHub Environment, not as an organization or repository
+secret and not in Vercel. Only the Vercel build step receives it as
+`SENTRY_AUTH_TOKEN`. The migration, Vercel pull, and prebuilt deploy use the
+same order and do not receive this credential. Production and other callers
+use the existing deploy path. Omitting the token leaves the staging build able
+to run, but does not verify source-map upload.
+
+After an ordinary staging deployment, verify upload in the build log and
+symbolication of a harmless staging event on that exact revision. Remove the
+caller opt-in to roll back the wiring. Do not change the production token or
+the Vercel Sensitive settings for this staging test.

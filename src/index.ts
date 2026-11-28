@@ -124,6 +124,8 @@ function cmdPlan(args: Args): void {
     event: args.event || undefined,
     baseRef: args.baseRef || undefined,
     suite: args.suite || undefined,
+    repository: process.env.GITHUB_REPOSITORY,
+    nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
   });
   writeOutputs({
     components: JSON.stringify(encodeScripts(plan.components)),
@@ -132,6 +134,7 @@ function cmdPlan(args: Args): void {
     deploy_enabled: String(plan.deploy.enabled),
     deploy_environment: plan.deploy.environment,
     deploy_script: plan.deploy.script,
+    deploy_after_sentry_build: plan.deploy.afterSentryBuild ?? "",
     deploy_needs_db: String(plan.deploy.needs_db),
     deploy_pnpm: plan.deploy.pnpm,
   });

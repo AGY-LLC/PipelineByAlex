@@ -35,12 +35,16 @@ export interface PlanOptions {
   event?: string; // github.event_name: "push" | "pull_request" | ...
   baseRef?: string; // github.base_ref: the PR's target branch (PRs only)
   suite?: string; // run only this smoke suite (empty = all)
+  repository?: string;
+  nisatsuStagingSentry?: boolean;
 }
 
 export interface DeployPlan {
   enabled: boolean;
   environment: string;
   script: string;
+  // Defined only when the controlled staging build must be its own CI step.
+  afterSentryBuild?: string;
   // Whether the ordered deploy chain contains a database migration target.
   needs_db: boolean;
   // pnpm version for the deploy job's setup ("" = read packageManager).
@@ -310,7 +314,10 @@ function flyScript(t: Extract<Target, { type: "fly" }>): string {
   return lines.join("\n");
 }
 
-function vercelScript(t: Extract<Target, { type: "vercel" }>): string {
+function vercelScript(
+  t: Extract<Target, { type: "vercel" }>,
+  phase: "full" | "before-build" | "after-build" = "full",
+): string {
   if (t.mode === "git-integration") {
     const lines = [`echo "▶ Vercel (git-integration — not gated by this job)"`];
     if (t.health) {
@@ -323,16 +330,18 @@ function vercelScript(t: Extract<Target, { type: "vercel" }>): string {
   const target = t.target ?? (t.prod ? "production" : "preview");
   const flag =
     target === "production" ? "--prod " : target === "preview" ? "" : `--target=${target} `;
-  const inner = [
-    `${cd(t.dir)}`,
-    `vercel pull --yes --environment=${target} --token=$VERCEL_TOKEN`,
-    `vercel build ${flag}--token=$VERCEL_TOKEN`,
-    `vercel deploy --prebuilt ${flag}--token=$VERCEL_TOKEN`,
-  ];
-  if (t.health) inner.push(`curl -fsSL --retry 5 --retry-delay 5 --max-time 10 "${t.health}"`);
-  return [`echo "▶ Deploy to Vercel"`, `npm install --global vercel@${VERCEL_CLI_VERSION}`, `( ${inner.join(" && ")} )`].join(
-    "\n",
-  );
+  const inner = [cd(t.dir)];
+  const lines: string[] = [];
+  if (phase !== "after-build") {
+    lines.push(`echo "▶ Deploy to Vercel"`, `npm install --global vercel@${VERCEL_CLI_VERSION}`);
+    inner.push(`vercel pull --yes --environment=${target} --token=$VERCEL_TOKEN`);
+  }
+  if (phase === "full") inner.push(`vercel build ${flag}--token=$VERCEL_TOKEN`);
+  if (phase !== "before-build") {
+    inner.push(`vercel deploy --prebuilt ${flag}--token=$VERCEL_TOKEN`);
+    if (t.health) inner.push(`curl -fsSL --retry 5 --retry-delay 5 --max-time 10 "${t.health}"`);
+  }
+  return [...lines, `( ${inner.join(" && ")} )`].join("\n");
 }
 
 function migrateScript(t: Extract<Target, { type: "prisma-migrate" }>): string {
@@ -374,7 +383,7 @@ function targetScript(t: Target): string {
   }
 }
 
-function buildDeployPlan(config: Config, ref: string): DeployPlan {
+function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): DeployPlan {
   // Find the push branch whose ref matches (deploy is push-driven in v1).
   let matched: { branch: string; order: string[] } | null = null;
   for (const [branch, dep] of Object.entries(config.deploy)) {
@@ -388,6 +397,19 @@ function buildDeployPlan(config: Config, ref: string): DeployPlan {
   let environment = "";
   let needs_db = false;
   const parts: string[] = [SH];
+  const split = opts.nisatsuStagingSentry === true && opts.event === "push" &&
+    opts.repository?.toLowerCase() === "agy-llc/nisatsu" && ref === "refs/heads/staging";
+  const sentryTarget = config.targets["web-staging"];
+  if (split && (
+    matched.order.at(-1) !== "web-staging" ||
+    matched.order.filter((name) => name === "web-staging").length !== 1 ||
+    sentryTarget?.type !== "vercel" || sentryTarget.mode !== "cli" ||
+    sentryTarget.target !== "staging" || sentryTarget.environment !== "staging" ||
+    sentryTarget.dir !== "."
+  )) {
+    throw new Error("Nisatsu Sentry CI requires a final web-staging CLI target at repo root");
+  }
+  let afterSentryBuild: string | undefined;
   for (const name of matched.order) {
     const target = config.targets[name];
     if (!target) continue;
@@ -395,9 +417,20 @@ function buildDeployPlan(config: Config, ref: string): DeployPlan {
     if (!environment && "environment" in target && target.environment) {
       environment = target.environment;
     }
-    parts.push(targetScript(target));
+    if (split && name === "web-staging" && target.type === "vercel") {
+      parts.push(vercelScript(target, "before-build"));
+      afterSentryBuild = [SH, vercelScript(target, "after-build")].join("\n");
+    } else {
+      parts.push(targetScript(target));
+    }
   }
-  return { enabled: true, environment, script: parts.join("\n"), needs_db, pnpm: pnpmVersion(config) };
+  if (split && environment !== "staging") {
+    throw new Error("Nisatsu Sentry CI requires the staging GitHub Environment");
+  }
+  return {
+    enabled: true, environment, script: parts.join("\n"), needs_db, pnpm: pnpmVersion(config),
+    ...(afterSentryBuild ? { afterSentryBuild } : {}),
+  };
 }
 
 // ---- top-level ------------------------------------------------------------
@@ -427,6 +460,6 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
   const smoke = Object.entries(config.smoke)
     .filter(([id]) => !opts.suite || id === opts.suite)
     .map(([id, suite]) => smokeEntry(id, suite, config));
-  const deploy = buildDeployPlan(config, ref);
+  const deploy = buildDeployPlan(config, ref, opts);
   return { components, gates, smoke, deploy };
 }
