@@ -262,6 +262,8 @@ jobs:
           PLAN_RESULT: ${{ needs.plan.result }}
           TEST_RESULT: ${{ needs.test.result }}
           GATES_RESULT: ${{ needs.gates.result }}
+          COMPONENTS_PLANNED: ${{ needs.plan.outputs.components != '[]' }}
+          GATES_PLANNED: ${{ needs.plan.outputs.gates != '[]' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -269,12 +271,16 @@ jobs:
             echo "Plan result must be success; got $PLAN_RESULT" >&2
             exit 1
           }
-          for result in "$TEST_RESULT" "$GATES_RESULT"; do
-            case "$result" in
-              success|skipped) ;;
-              *) echo "CI prerequisite must be success or skipped; got $result" >&2; exit 1 ;;
-            esac
-          done
+          require_result() {
+            local job="$1" result="$2" planned="$3"
+            if [ "$result" = "success" ] || { [ "$result" = "skipped" ] && [ "$planned" = "false" ]; }; then
+              return
+            fi
+            printf 'CI prerequisite %s ended %s (work planned: %s)\n' "$job" "$result" "$planned" >&2
+            return 1
+          }
+          require_result test "$TEST_RESULT" "$COMPONENTS_PLANNED"
+          require_result gates "$GATES_RESULT" "$GATES_PLANNED"
 
   # ── deploy: ordered chain for the ref, gated on aggregate verify ─────────
   deploy:
