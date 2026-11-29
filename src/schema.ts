@@ -27,7 +27,7 @@ export const defaultsSchema = z
     python: z.string().default("3.11"),
   })
   .strict()
-  .default({});
+  .prefault({});
 
 // ---- components (the things that get tested) ------------------------------
 
@@ -289,7 +289,7 @@ export const mobileSchema = z
         dispatch: z.boolean().default(true),
       })
       .strict()
-      .default({}),
+      .prefault({}),
     platforms: z.array(z.enum(["all", "ios", "android"])).default(["all", "ios", "android"]),
     profiles: z.array(z.string()).default(["production", "preview"]),
     // Run component verify (typecheck + test) before spending an EAS slot.

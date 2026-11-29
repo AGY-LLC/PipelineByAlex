@@ -34,6 +34,20 @@ test("valid config parses with no errors", () => {
   assert.equal(hasErrors(issues), false);
 });
 
+test("omitted defaults and mobile trigger receive their nested defaults", () => {
+  const { config, issues } = cfg({ mobile: { dir: "app" } });
+  assert.ok(config);
+  assert.equal(hasErrors(issues), false);
+  assert.deepEqual(config.defaults, { runner: "ubuntu-latest", node: 22, python: "3.11" });
+  assert.deepEqual(config.mobile?.trigger, { tag: "mobile-v*", dispatch: true });
+});
+
+test("a mobile trigger with an invalid dispatch value is rejected", () => {
+  const { config, issues } = cfg({ mobile: { dir: "app", trigger: { dispatch: "yes" } } });
+  assert.equal(config, undefined);
+  assert.ok(issues.some((issue) => issue.path === "mobile.trigger.dispatch" && issue.severity === "error"));
+});
+
 test("deploy order becomes a needs chain", () => {
   const { config } = cfg();
   const wf = buildCiWorkflow(config!);
