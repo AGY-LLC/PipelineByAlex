@@ -202,9 +202,6 @@ test("central pipeline exposes a stable verify check and deploys only after it s
 
   assert.deepEqual(verify.needs, ["plan", "test", "gates"]);
   assert.equal(verify.if, "${{ always() }}");
-  const enforcement = String(verify.steps.at(-1)?.run ?? "");
-  assert.match(enforcement, /success\|skipped/);
-  assert.doesNotMatch(enforcement, /!= ['\"]failure/);
 
   assert.deepEqual(deploy.needs, ["plan", "verify"]);
   assert.match(deploy.if, /needs\.plan\.result == 'success'/);

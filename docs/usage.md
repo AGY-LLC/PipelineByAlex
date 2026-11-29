@@ -119,6 +119,11 @@ Commit exactly two files to the app repo:
 2. `pba.yml` — the repo's real pipeline (see
    [`../examples/app-repo/pba.yml`](../examples/app-repo/pba.yml)).
 
+The caller's `on:` block selects when the reusable workflow runs. The `ci`
+block in `pba.yml` sets triggers when generating a static workflow with
+`pba generate`. The reusable `verify` job accepts a skipped job when its
+planned matrix is empty.
+
 The app repo must contain whatever the scripts call — `pnpm test`,
 `pnpm run typecheck`, a `Dockerfile` for docker components, `prisma` scripts for
 migrate targets, etc.
