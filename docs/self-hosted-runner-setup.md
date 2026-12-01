@@ -169,10 +169,18 @@ sudo systemsetup -setRestartFreeze on      # restart automatically if the system
 pmset -g custom
 ```
 
-**Laptop with the lid closed (clamshell)?** macOS sleeps on lid-close unless on
-AC *and* an external display/keyboard is attended — or you force it:
+**Laptop with the lid closed (clamshell)?** Prefer leaving the lid open on AC
+for an unattended runner. If you need it closed, use a supported closed-display
+setup and verify that the runner stays online.
+
+`disablesleep` is a [system-wide setting](https://github.com/apple-oss-distributions/PowerManagement/blob/main/pmset/pmset.m),
+not an AC-only setting: `-c` does not scope it to AC. If it was enabled, the
+Mac may stay awake even when unplugged and closed. Restore normal sleep before
+transporting the Mac in a bag:
+
 ```bash
-sudo pmset -c disablesleep 1               # prevent lid-close sleep on AC (Apple silicon/Intel)
+pmset -g | grep SleepDisabled             # inspect the current setting
+sudo pmset -a disablesleep 0              # restore normal sleep behavior
 ```
 
 **Survive a reboot unattended — enable auto-login** so the launchd service the
