@@ -1,0 +1,122 @@
+_meta:
+  id: practice-uiux
+  type: doc
+  title: "Best practice, UI/UX"
+  summary: Build and review UI with intent, choose useful contextual patterns, pin the design-system dimensions, and hold the WCAG 2.2 AA accessibility floor. Outputs a docs/DESIGN.md like nisatsu's.
+  sensitivity: internal
+  read_scope: brain.read
+  tags: [practice, engineering, uiux, design, accessibility, feature, review]
+  updated: 2026-10-25
+
+practice:
+  id: uiux
+  title: UI/UX
+  domain: engineering
+  activities: [feature, review]
+  matched_skills:
+    - /plan-design
+    - /uiux-audit
+    - /uiux-redesign
+    - /accessibility-critique
+  use_when: >-
+    You're building new UI, polishing a surface, setting up a design system, or
+    reviewing screens for visual quality and accessibility. For a brand-new
+    project, pick the named style first (/plan-design), then write docs/DESIGN.md.
+
+  inputs_to_gather_first:
+    - The product category, audience, and emotional tone, and any existing brand assets or docs/DESIGN.md.
+    - Interaction density (low consumer / medium productivity / high dashboard) and platform priority.
+    - References the user loves and hates, plus explicit anti-patterns to avoid.
+
+  methodology:
+    - Hold the universal design rules (knowledge/design/universal-design-rules.md) on every screen, clarity above everything, one primary action, obvious hierarchy, feedback on every action, error prevention + recovery, predictable navigation. They are style-independent; a style choice never trades them away.
+    - Pick a visual direction with intent and commit to it; do not default to the generic "modern SaaS" look (gradient hero, bento grid, sparkle icons, templated copy), that's the #1 tell of AI-generated UI.
+    - Name the style as PRIMARY × SECONDARY, PRIMARY is the structure/layout (one of the 12 product directions, fixed by category + density; wins every conflict and governs usability), SECONDARY is the feeling/decoration (one of the 50 named styles, chosen from the tone adjectives). Use the catalog, pairing map, and decision procedure in knowledge/design/design-styles.md; /plan-design runs this and records the pick + reason in docs/DESIGN.md before wireframes.
+    - Ground the pick in reality, /plan-design must pull 3–5 real-world references of the confirmed style via web search (live products/sites, gallery entries) and record them in docs/DESIGN.md; tokens are derived from those references, not from memory of the style name.
+    - Validate design changes by looking, not by declaring, screenshot the running screens (key states, light + dark) and have the separate design-critic agent vet them against docs/DESIGN.md, the wireframes, and the universal rules; a design change is done only on a clean critic pass.
+    - Pin the design-system dimensions as intent-based tokens, color (+ contrast), typography ramp, spacing scale, radius/shadow, motion (with a reduced-motion policy), iconography, and every interactive state (default/hover/focus/active/disabled/loading/error/empty).
+    - Select relevant interaction and perceived-performance patterns from the contextual catalog in knowledge/stack/uiux.md; record the affected surface, benefit, fallback/recovery and verification in docs/DESIGN.md Component patterns. These are contextual recommendations, not universal requirements or an instruction to retrofit every app; skip reasons are useful only for plausible alternatives with a meaningful tradeoff. Reuse the existing stack and auth/data contracts, without dependency mandates or changes to approval/security gates.
+    - Hold the accessibility floor (WCAG 2.2 AA) on every customer-facing surface, focus visible, keyboard operable, contrast, hit targets, semantic structure, labels + error association, alternatives, reduced motion, zoom/reflow.
+    - Don't skip empty, loading, and error states, they're where AI UI is laziest.
+    - For a new project, run the /plan-design interview and write docs/DESIGN.md before building; audit against it with /uiux-audit.
+
+  questions:
+    - id: product
+      prompt: "What does this product do, who's the user, and what's the one emotional tone (2–3 adjectives) you want?"
+      why: Direction follows from category + audience + tone; without it you get generic defaults.
+    - id: density
+      prompt: "Interaction density, low (consumer), medium (productivity), or high (dashboard/IDE)? And platform priority?"
+      why: Density and platform drive type scale, spacing, and component choices.
+    - id: references
+      prompt: "References you love and hate, and any hard anti-patterns ('no gradient hero', 'no sparkle icons')?"
+      why: Triangulates the look and sets the no-fly list.
+
+  review_checklist:
+    - The Universal Checklist from knowledge/design/universal-design-rules.md, purpose obvious, one primary action, obvious hierarchy, feedback everywhere, mistakes prevented + recoverable, predictable navigation, readable type, intentional spacing, motion that clarifies, color that communicates, first-time-user clarity.
+    - Focus visible on every focusable control (2.4.7); keyboard-operable, Tab order matches visual order, no traps (2.1.1).
+    - Contrast, body ≥ 4.5:1, large ≥ 3:1, controls/state ≥ 3:1 against the actual background (1.4.3, 1.4.11).
+    - Hit targets ≥ 24px (44px mobile) (2.5.8).
+    - Semantic structure, one H1, no skipped levels, landmarks, real list markup, DOM order = visual order (1.3.1).
+    - Inputs have visible labels; errors programmatically associated and tell the user how to fix (3.3.1, 3.3.3).
+    - Meaningful images have alt text; decorative hidden; video captioned (1.1.1).
+    - Animations honor prefers-reduced-motion; no flashing > 3×/sec (2.3.3).
+    - Survives 200% zoom; no two-dimensional scroll at 400% except tables/maps (1.4.4, 1.4.10).
+    - Color isn't the only signal (icon + text alongside).
+    - Every component's states are visually distinct; empty/loading/error states exist.
+    - For selected catalog patterns, verify their promised behavior and fallback using appropriate interaction, accessibility, performance or data tests. Include failure/rollback, duplicate/reordered requests, stale-data and identity boundaries where applicable; screenshots alone cannot prove them. Missing an optional pattern is not itself a finding.
+    - No generic-AI-UI tells (gradient-hero default, sparkle icons, templated corporate copy, unmodified component library).
+
+  references:
+    - ../../knowledge/design/universal-design-rules.md
+    - ../../knowledge/design/design-styles.md
+    - ../../knowledge/stack/uiux.md
+    - ../../knowledge/stack/tailwind.md
+
+  output:
+    destination: "<repo>/docs/DESIGN.md"
+    format: markdown
+    template: |
+      # Design system
+
+      > Read before designing. Per-project tokens and component rules.
+
+      ## Brand brief
+      <Who it's for, the feeling, the direction chosen.>
+
+      ## Style choice
+      <**Direction:** PRIMARY × SECONDARY (e.g. finance dashboard × Bento UI),
+      chosen by /plan-design from knowledge/design/design-styles.md. **Why:** the
+      reason tied to category/audience/tone. Alternatives considered.
+      **Real-world references**, 3–5 web-searched real instances of the style
+      (name + URL + what to borrow), pulled by /plan-design; downstream stages
+      design toward these. Starting tokens (palette temperament, type register,
+      texture/motif, radius/shadow feel, motion personality), the sections
+      below expand these.>
+
+      ## Anti-patterns, do not introduce
+      ### Visual
+      ### Structural
+      ### Copy
+      ### Motion
+
+      ## Tokens
+      ### Color (+ contrast must hit AA)
+      ### Typography
+      ### Spacing
+      ### Radius
+      ### Shadow
+      ### Motion (incl. reduced-motion policy)
+
+      ## Iconography
+
+      ## Component patterns
+      <States: default/hover/focus/active/disabled/loading/error/empty.>
+      <For relevant catalog choices in knowledge/stack/uiux.md, record surface,
+      benefit, fallback/recovery and verification. Note meaningful skip tradeoffs;
+      do not require all 20 patterns or a row for every unused option.>
+
+      ## Accessibility floor
+      <The WCAG 2.2 AA checklist, committed for this project.>
+
+      ## Decision log
+      <**YYYY-MM-DD**, decision. **Reason:** …>
