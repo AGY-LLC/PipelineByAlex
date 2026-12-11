@@ -45,6 +45,7 @@ export function selectRunnerJobs(
 ) {
   const mode = modeSchema.parse(input);
   if (mode === "as-configured") return plan;
+  const laptopLabels = laptopPool?.runner_labels;
 
   function select(entries: MatrixEntry[], requested: string[] = []) {
     const ids = new Set(requested);
@@ -60,11 +61,17 @@ export function selectRunnerJobs(
     return pool.map((entry): MatrixEntry => {
       const alreadyOnLaptop = usesPbaRunnerPool(entry.runner);
       if (mode === "pool-only") {
-        if (alreadyOnLaptop) return entry;
+        const extraLabel = laptopLabels && Object.hasOwn(laptopLabels, entry.id)
+          ? laptopLabels[entry.id]
+          : undefined;
+        if (alreadyOnLaptop && !extraLabel) return entry;
+
+        const runner = alreadyOnLaptop ? entry.runner : ["self-hosted", "Linux", "X64", "pba-ci"];
+        const labels = Array.isArray(runner) ? runner : [runner];
         return {
           ...entry,
-          runner: ["self-hosted", "Linux", "X64", "pba-ci"],
-          ...(entry.setup === "node" ? { local_pnpm_store: true } : {}),
+          runner: extraLabel ? [...new Set([...labels, extraLabel])] : runner,
+          ...(!alreadyOnLaptop && entry.setup === "node" ? { local_pnpm_store: true } : {}),
         };
       }
 

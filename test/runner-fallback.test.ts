@@ -274,7 +274,9 @@ test("managed laptop lists preserve configured hosted runners and deployment CI"
       app: { ...offline, runner: "ubuntu-24.04-arm" },
       other: offline,
     },
-    ci: { laptop_pool: { components: ["image"], gates: ["app"] } },
+    ci: {
+      laptop_pool: { components: ["image"], gates: ["app"], runner_labels: { app: "app-slot" } },
+    },
     targets: { web: { type: "vercel", dir: "app", environment: "staging" } },
     deploy: { staging: { order: ["web"] } },
   };
@@ -301,13 +303,19 @@ test("managed laptop lists preserve configured hosted runners and deployment CI"
 
   const worker = buildPlan(config, ref, { event: "push", managedLaptopAttempt: true });
   const laptop = selectRunnerJobs(worker, "pool-only", config.defaults.runner, config.ci.laptop_pool);
-  assert.deepEqual(laptop.gates[0]?.runner, ["self-hosted", "Linux", "X64", "pba-ci"]);
+  assert.deepEqual(laptop.gates[0]?.runner, ["self-hosted", "Linux", "X64", "pba-ci", "app-slot"]);
+  assert.deepEqual(laptop.components[0]?.runner, ["self-hosted", "Linux", "X64", "pba-ci"]);
   assert.equal(laptop.gates[0]?.script, fallback.gates[0]?.script);
   assert.equal(laptop.gates[0]?.local_pnpm_store, true);
   assert.match(laptop.components[0]!.script, /--iidfile/);
 
   const missing = parseConfig({ ...raw, ci: { laptop_pool: { gates: ["unknown"] } } });
   assert.equal(missing.issues[0]?.path, "ci.laptop_pool.gates");
+  const unselected = parseConfig({
+    ...raw,
+    ci: { laptop_pool: { gates: ["app"], runner_labels: { other: "app-slot" } } },
+  });
+  assert.equal(unselected.issues[0]?.path, "ci.laptop_pool.runner_labels.other");
   for (const invalid of [
     { ...full.gates[0]!, environment: "staging" },
     { ...full.gates[0]!, runner: "windows-latest" },

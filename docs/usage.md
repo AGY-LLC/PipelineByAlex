@@ -249,7 +249,13 @@ gates:
 ci:
   laptop_pool:
     gates: [app-unit]
+    runner_labels:
+      app-unit: laptop-slot-2
 ```
+
+Use the optional `runner_labels` mapping to assign selected checks to
+specific slots. Each label is required in addition to the pool labels in
+laptop CI. Ordinary CI and hosted fallback use their configured runner.
 
 The workflow starts ordinary hosted checks while waiting for the laptop.
 It cancels unavailable attempts and runs the selected checks on GitHub.
