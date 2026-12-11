@@ -65,8 +65,28 @@ export async function routeLaptop({
   }
 }
 
+export function repositoryActionsRequest(apiUrl, repository, token) {
+  const apiRoot = apiUrl + "/repos/" + repository + "/actions/";
+  return async function request(method, path, body, callerSignal) {
+    const timeout = AbortSignal.timeout(method === "GET" ? 7_000 : 10_000);
+    const response = await fetch(apiRoot + path, {
+      method,
+      redirect: "error",
+      headers: {
+        Authorization: "Bearer " + token,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2026-03-10",
+        "Content-Type": "application/json",
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout,
+    });
+    if (!response.ok) throw new Error("GitHub Actions API HTTP " + response.status);
+    if (response.status === 200) return response.json();
+  };
+}
+
 async function run() {
-  const apiRoot = process.env.GITHUB_API_URL + "/repos/" + process.env.GITHUB_REPOSITORY + "/actions/";
   const context = {
     sha: process.env.GITHUB_SHA,
     pba_ref: process.env.PBA_REF,
@@ -83,23 +103,7 @@ async function run() {
     context,
     signal: signal.signal,
     log: console.log,
-    async request(method, path, body, callerSignal) {
-      const timeout = AbortSignal.timeout(method === "GET" ? 7_000 : 10_000);
-      const response = await fetch(apiRoot + path, {
-        method,
-        redirect: "error",
-        headers: {
-          Authorization: "Bearer " + process.env.GH_TOKEN,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2026-03-10",
-          "Content-Type": "application/json",
-        },
-        body: body === undefined ? undefined : JSON.stringify(body),
-        signal: callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout,
-      });
-      if (!response.ok) throw new Error("GitHub Actions API HTTP " + response.status);
-      if (response.status === 200) return response.json();
-    },
+    request: repositoryActionsRequest(process.env.GITHUB_API_URL, process.env.GITHUB_REPOSITORY, process.env.GH_TOKEN),
   });
   console.log(result.reason);
   appendFileSync(process.env.GITHUB_OUTPUT, "outcome=" + result.outcome + "\n");

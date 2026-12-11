@@ -10,7 +10,8 @@ const sha = "a".repeat(40);
 const context = { sha, event: "pull_request", ref: "refs/pull/1/merge" };
 
 type Request = (method: string, path: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
-const { routeLaptop } = await import(new URL("../scripts/route-laptop.mjs", import.meta.url).href) as {
+const { routeLaptop, repositoryActionsRequest } = await import(new URL("../scripts/route-laptop.mjs", import.meta.url).href) as {
+  repositoryActionsRequest(apiUrl: string, repository: string, token: string): Request;
   routeLaptop(options: {
     request: Request;
     ref: string;
@@ -69,6 +70,43 @@ test("an assigned attempt that never finishes reaches the completion deadline", 
   const { result, calls } = attempt(Array.from({ length: 6 }, () => [laptop]));
   assert.equal((await result).outcome, "fallback");
   assert.equal(calls.at(-1)?.path, "runs/42/cancel");
+});
+
+test("a longer caller budget allows a browser shard to finish", async () => {
+  let time = 0;
+  const result = await routeLaptop({
+    async request(method, path) {
+      if (path.endsWith("/dispatches")) return { workflow_run_id: 42 };
+      assert.equal(method, "GET");
+      return { jobs: time >= 18 * 60_000 ? [laptop, proof] : [laptop] };
+    },
+    ref: "feature",
+    context,
+    now: () => time,
+    async pause(ms) { time += ms; },
+    pickupMs: 55_000,
+    completionMs: 22 * 60_000,
+  });
+  assert.equal(result.outcome, "passed");
+  assert.equal(time, 18 * 60_000);
+});
+
+test("the reusable request sends the same scoped Actions API request", async (t) => {
+  const calls: Array<{ url: unknown; init: RequestInit | undefined }> = [];
+  t.mock.method(globalThis, "fetch", async (url: unknown, init?: RequestInit) => {
+    calls.push({ url, init });
+    return calls.length === 1
+      ? Response.json({ workflow_run_id: 42 })
+      : new Response(null, { status: 204 });
+  });
+  const request = repositoryActionsRequest("https://api.github.test", "owner/repo", "test-token");
+  const payload = { ref: "feature" };
+  assert.deepEqual(await request("POST", "workflows/ci.yml/dispatches", payload), { workflow_run_id: 42 });
+  assert.equal(await request("POST", "runs/42/cancel"), undefined);
+  assert.equal(calls[0]?.url, "https://api.github.test/repos/owner/repo/actions/workflows/ci.yml/dispatches");
+  assert.equal(new Headers(calls[0]?.init?.headers).get("Authorization"), "Bearer test-token");
+  assert.equal(calls[0]?.init?.body, JSON.stringify(payload));
+  assert.equal(calls[0]?.init?.redirect, "error");
 });
 
 test("a laptop worker rejects changed context and non-bot dispatches", () => {
