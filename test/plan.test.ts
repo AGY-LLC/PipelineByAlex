@@ -399,3 +399,51 @@ test("Sentry opt-in fails planning before deploy if the target or Environment ch
   config.deploy.staging!.order.reverse();
   assert.throws(() => buildPlan(config, "refs/heads/staging", sentryOptions), /final web-staging CLI target/);
 });
+
+test("staging reuses only opted-in checks that ran in the verified merge group", () => {
+  const config = stagingSentryConfig();
+  config.gates.offline = {
+    type: "command", name: "Offline", setup: "none", dir: ".", install: false,
+    full_history: false, run: "true",
+  };
+  config.gates["staging-push"] = {
+    ...config.gates.offline, on: ["push"],
+  };
+  config.gates["deployed-staging"] = {
+    ...config.gates.offline, environment: "staging",
+  };
+  config.ci.reuse_merge_group = {
+    components: ["server"],
+    gates: ["offline", "staging-push", "deployed-staging"],
+  };
+  const defaultStaging = buildPlan(config, "refs/heads/staging", { event: "push" });
+  const reuseStaging = buildPlan(config, "refs/heads/staging", {
+    event: "push", verifiedMergeGroupRun: "12345",
+  });
+  assert.deepEqual(reuseStaging.components, defaultStaging.components.filter(({ id }) => id !== "server"));
+  assert.deepEqual(reuseStaging.gates, defaultStaging.gates.filter(({ id }) => id !== "offline"));
+  assert.deepEqual(reuseStaging.deploy, defaultStaging.deploy);
+  assert.equal(reuseStaging.deploy.enabled, true);
+});
+
+test("missing or invalid merge-group evidence leaves the full staging plan", () => {
+  const config = stagingSentryConfig();
+  config.ci.reuse_merge_group = { components: ["server"], gates: [] };
+  const expected = buildPlan(config, "refs/heads/staging", { event: "push" });
+  for (const verifiedMergeGroupRun of [undefined, "", "0", "not-a-run"]) {
+    assert.deepEqual(buildPlan(config, "refs/heads/staging", { event: "push", verifiedMergeGroupRun }), expected);
+  }
+});
+
+test("merge-group evidence cannot affect pull requests, the queue or a main push", () => {
+  const config = stagingSentryConfig();
+  config.ci.reuse_merge_group = { components: ["server"], gates: ["audit"] };
+  for (const options of [
+    { ref: "refs/pull/12/merge", event: "pull_request", baseRef: "staging" },
+    { ref: "refs/heads/gh-readonly-queue/staging/pr-12", event: "merge_group", baseRef: "staging" },
+    { ref: "refs/heads/main", event: "push" },
+  ]) {
+    const { ref, ...context } = options;
+    assert.deepEqual(buildPlan(config, ref, { ...context, verifiedMergeGroupRun: "12345" }), buildPlan(config, ref, context));
+  }
+});
