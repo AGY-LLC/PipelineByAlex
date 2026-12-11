@@ -170,6 +170,20 @@ runs the verification stage with that stage's cache disabled, so the test
 command executes on every run. The `docker.test` option runs a suite in a
 loaded image. Deployment builds its release image separately.
 
+### Run short source checks in one job
+
+For the reusable pipeline, pass `shared_checkout_gates` as a JSON list of
+command gate IDs under the caller job's `with` inputs.
+
+```yaml
+shared_checkout_gates: '["repository-files", "secret-scan"]'
+```
+
+Use checks that read the checkout, have `setup: none`, use the same runner,
+and have no bound GitHub Environment. Each applicable check gets its own
+shell and log section. The job checks out full history if any selected
+check needs it. Every check runs and the job fails if any check fails.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*
