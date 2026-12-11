@@ -131,8 +131,9 @@ function cmdPlan(args: Args): void {
     repository: process.env.GITHUB_REPOSITORY,
     nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
     verifiedMergeGroupRun: mode === "as-configured" ? process.env.PBA_VERIFIED_MERGE_GROUP_RUN : undefined,
+    managedLaptopAttempt: mode === "pool-only",
   });
-  const selection = selectRunnerJobs(plan, mode, config.defaults.runner);
+  const selection = selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool);
   const gates = shareGateCheckout(config, selection.gates, process.env.PBA_SHARED_CHECKOUT_GATES);
   writeOutputs({
     components: JSON.stringify(encodeScripts(selection.components)),

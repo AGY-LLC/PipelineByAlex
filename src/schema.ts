@@ -146,6 +146,11 @@ export const gateSchema = z.discriminatedUnion("type", [
 
 // ---- ci triggers ----------------------------------------------------------
 
+const ciJobSelectionSchema = z.object({
+  components: z.array(z.string()).default([]),
+  gates: z.array(z.string()).default([]),
+}).strict();
+
 export const ciSchema = z
   .object({
     push: z.array(branchName).default([]),
@@ -156,10 +161,10 @@ export const ciSchema = z
     cancelInProgress: z.boolean().default(true),
     // Checks that depend only on the revision and can use a successful
     // staging merge-group run as evidence.
-    reuse_merge_group: z.object({
-      components: z.array(z.string()).default([]),
-      gates: z.array(z.string()).default([]),
-    }).strict().optional(),
+    reuse_merge_group: ciJobSelectionSchema.optional(),
+    // Managed CI may run these checks on the laptop. The configured runner
+    // still supplies ordinary CI and the hosted fallback.
+    laptop_pool: ciJobSelectionSchema.optional(),
   })
   .strict();
 
@@ -397,14 +402,16 @@ export function parseConfig(raw: unknown): ParseResult {
   const gateIds = new Set(Object.keys(config.gates));
   const targetIds = new Set(Object.keys(config.targets));
   const ciJobIds = new Set([...componentIds, ...gateIds]);
-  for (const [kind, defined] of [["components", componentIds], ["gates", gateIds]] as const) {
-    for (const id of config.ci.reuse_merge_group?.[kind] ?? []) {
-      if (!defined.has(id)) {
-        issues.push({
-          path: `ci.reuse_merge_group.${kind}`,
-          message: `"${id}" is not a defined entry in ${kind}`,
-          severity: "error",
-        });
+  for (const selection of ["reuse_merge_group", "laptop_pool"] as const) {
+    for (const [kind, defined] of [["components", componentIds], ["gates", gateIds]] as const) {
+      for (const id of config.ci[selection]?.[kind] ?? []) {
+        if (!defined.has(id)) {
+          issues.push({
+            path: `ci.${selection}.${kind}`,
+            message: `"${id}" is not a defined entry in ${kind}`,
+            severity: "error",
+          });
+        }
       }
     }
   }

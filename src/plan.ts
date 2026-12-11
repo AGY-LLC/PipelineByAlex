@@ -40,6 +40,7 @@ export interface PlanOptions {
   repository?: string;
   nisatsuStagingSentry?: boolean;
   verifiedMergeGroupRun?: string;
+  managedLaptopAttempt?: boolean;
 }
 
 export interface DeployPlan {
@@ -138,7 +139,7 @@ function pythonPlainScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function componentEntry(id: string, comp: Component, config: Config): MatrixEntry {
+function componentEntry(id: string, comp: Component, config: Config, managedLaptop: boolean): MatrixEntry {
   const runner = comp.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
   const python = comp.python ?? config.defaults.python;
@@ -172,7 +173,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
       cache_path: "",
       needs_db,
       ...common,
-      script: pythonDockerScript(comp, usesPbaRunnerPool(runner)),
+      script: pythonDockerScript(comp, managedLaptop || usesPbaRunnerPool(runner)),
     };
   }
   return {
@@ -473,8 +474,9 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     throw new Error("A merge group requires a target branch.");
   }
   const gateEvent = opts.event === "merge_group" ? "pull_request" : opts.event;
+  const laptopComponents = new Set(opts.managedLaptopAttempt ? config.ci.laptop_pool?.components : []);
   const components = Object.entries(config.components).map(([id, comp]) =>
-    componentEntry(id, comp, config),
+    componentEntry(id, comp, config, laptopComponents.has(id)),
   );
   const gates = Object.entries(config.gates)
     .filter(([, gate]) => gateApplies(gate, gateEvent, baseRef))

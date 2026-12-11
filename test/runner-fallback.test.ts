@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { ciContext, selectRunnerJobs } from "../src/runner-mode.js";
-import type { MatrixEntry, Plan } from "../src/plan.js";
+import { buildPlan, type MatrixEntry, type Plan } from "../src/plan.js";
+import { parseConfig } from "../src/schema.js";
 
 const sha = "a".repeat(40);
 const context = { sha, event: "pull_request", ref: "refs/pull/1/merge" };
@@ -217,6 +218,62 @@ test("selects the same pool checks on the laptop and hosted fallback", () => {
   assert.throws(() => selectRunnerJobs({
     ...plan, components: [{ ...pool, needs_db: true }],
   }, "pool-only", "ubuntu-24.04"));
+});
+
+test("managed laptop lists preserve configured hosted runners and deployment CI", () => {
+  const offline = { type: "command", setup: "node", run: "pnpm test" };
+  const raw = {
+    version: 1,
+    defaults: { runner: "ubuntu-26.04" },
+    components: {
+      image: { dir: "ai", language: "python", docker: { targets: ["production"], test: "test" } },
+    },
+    gates: {
+      app: { ...offline, runner: "ubuntu-24.04-arm" },
+      other: offline,
+    },
+    ci: { laptop_pool: { components: ["image"], gates: ["app"] } },
+    targets: { web: { type: "vercel", dir: "app", environment: "staging" } },
+    deploy: { staging: { order: ["web"] } },
+  };
+  const { config, issues } = parseConfig(raw);
+  assert.deepEqual(issues, []);
+  assert.ok(config);
+  const ref = "refs/heads/staging";
+  const full = buildPlan(config, ref, { event: "push" });
+  const asConfigured = selectRunnerJobs(full, "as-configured", config.defaults.runner, config.ci.laptop_pool);
+  assert.equal(asConfigured, full);
+  assert.equal(full.deploy.enabled, true);
+  assert.deepEqual(full.gates.map(({ id, runner }) => [id, runner]),
+    [["app", "ubuntu-24.04-arm"], ["other", "ubuntu-26.04"]]);
+  assert.doesNotMatch(full.components[0]!.script, /--iidfile/);
+
+  const hosted = selectRunnerJobs(full, "without-pool", config.defaults.runner, config.ci.laptop_pool);
+  assert.deepEqual(hosted.gates.map(({ id }) => id), ["other"]);
+  assert.deepEqual(hosted.components, []);
+
+  const fallback = selectRunnerJobs(full, "pool-on-hosted", config.defaults.runner, config.ci.laptop_pool);
+  assert.equal(fallback.gates[0]?.runner, "ubuntu-24.04-arm");
+  assert.equal(fallback.gates[0]?.script, full.gates[0]?.script);
+  assert.equal(fallback.components[0]?.runner, "ubuntu-26.04");
+
+  const worker = buildPlan(config, ref, { event: "push", managedLaptopAttempt: true });
+  const laptop = selectRunnerJobs(worker, "pool-only", config.defaults.runner, config.ci.laptop_pool);
+  assert.deepEqual(laptop.gates[0]?.runner, ["self-hosted", "Linux", "X64", "pba-ci"]);
+  assert.equal(laptop.gates[0]?.script, fallback.gates[0]?.script);
+  assert.equal(laptop.gates[0]?.local_pnpm_store, true);
+  assert.match(laptop.components[0]!.script, /--iidfile/);
+
+  const missing = parseConfig({ ...raw, ci: { laptop_pool: { gates: ["unknown"] } } });
+  assert.equal(missing.issues[0]?.path, "ci.laptop_pool.gates");
+  for (const invalid of [
+    { ...full.gates[0]!, environment: "staging" },
+    { ...full.gates[0]!, runner: "windows-latest" },
+  ]) {
+    assert.throws(() => selectRunnerJobs(
+      { ...full, gates: [invalid] }, "pool-only", config.defaults.runner, config.ci.laptop_pool,
+    ), /environment|GitHub-hosted Ubuntu/);
+  }
 });
 
 test("aggregate verification requires hosted checks and either laptop proof or hosted fallback", () => {

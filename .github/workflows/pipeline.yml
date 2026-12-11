@@ -243,8 +243,8 @@ jobs:
       # DATABASE_URL / DIRECT_URL resolve from the bound Environment when a gate
       # sets `environment` (else empty). The base ref and queue base SHA
       # let history-aware checks compare the candidate with its target.
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      DIRECT_URL: ${{ secrets.DIRECT_URL }}
+      DATABASE_URL: ${{ inputs.runner_mode != 'pool-only' && secrets.DATABASE_URL || '' }}
+      DIRECT_URL: ${{ inputs.runner_mode != 'pool-only' && secrets.DIRECT_URL || '' }}
       BASE_REF: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).base_ref || github.base_ref || github.event.merge_group.base_ref }}
       MERGE_GROUP_BASE_SHA: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).base_sha || github.event.merge_group.base_sha }}
     steps:

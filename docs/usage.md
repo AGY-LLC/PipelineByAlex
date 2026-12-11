@@ -228,11 +228,30 @@ Use a GitHub-hosted Ubuntu default runner for the fallback. Choose checks
 with no GitHub Environment, database service, or dependency on the event
 payload. Fork PRs use GitHub-hosted checks.
 
+To keep a check's hosted runner while offering it to the laptop, add its
+ID under `ci.laptop_pool.gates` or `ci.laptop_pool.components`. The configured
+runner runs the check in ordinary CI and when the managed attempt falls back.
+This also lets a repository use managed laptop checks for pull requests and
+the standard hosted pipeline for branch pushes with deployment.
+
+```yaml
+gates:
+  app-unit:
+    type: command
+    dir: app
+    setup: node
+    runner: ubuntu-24.04-arm
+    run: pnpm test
+
+ci:
+  laptop_pool:
+    gates: [app-unit]
+```
+
 The workflow starts ordinary hosted checks while waiting for the laptop.
-It cancels unavailable attempts and runs those checks on the configured
-hosted default. A failed check command on the laptop fails CI. The wrapper
-performs verification only, so keep deployment in the caller and depend on
-its aggregate success.
+It cancels unavailable attempts and runs the selected checks on GitHub.
+A failed check command on the laptop fails CI. The wrapper performs
+verification, and the caller can gate deployment on its aggregate result.
 
 ### Per-app secret checklist
 

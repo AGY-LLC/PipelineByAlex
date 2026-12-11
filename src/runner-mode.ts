@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { z } from "zod";
 import type { MatrixEntry, Plan } from "./plan.js";
-import { usesPbaRunnerPool, type Defaults } from "./schema.js";
+import { usesPbaRunnerPool, type Config, type Defaults } from "./schema.js";
 
 const modeSchema = z.enum(["as-configured", "without-pool", "pool-only", "pool-on-hosted"]);
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
@@ -33,25 +33,51 @@ export function ciContext(mode: string, env: NodeJS.ProcessEnv) {
   return context;
 }
 
-export function selectRunnerJobs(plan: Plan, input: string, defaultRunner: Defaults["runner"]) {
+function isHostedUbuntu(runner: Defaults["runner"]): runner is string {
+  return typeof runner === "string" && /^ubuntu-(slim|(latest|\d\d\.\d\d)(-arm)?)$/.test(runner);
+}
+
+export function selectRunnerJobs(
+  plan: Plan,
+  input: string,
+  defaultRunner: Defaults["runner"],
+  laptopPool?: Config["ci"]["laptop_pool"],
+) {
   const mode = modeSchema.parse(input);
   if (mode === "as-configured") return plan;
 
-  const poolJobs = [...plan.components, ...plan.gates].filter(({ runner }) => usesPbaRunnerPool(runner));
-  if (poolJobs.some(({ environment, needs_db }) => environment || needs_db)) {
-    throw new Error("Managed laptop checks cannot require an environment or a database service");
-  }
-
-  function select(entries: MatrixEntry[]) {
-    if (mode === "without-pool") return entries.filter(({ runner }) => !usesPbaRunnerPool(runner));
-    const pool = entries.filter(({ runner }) => usesPbaRunnerPool(runner));
-    if (mode === "pool-only" || pool.length === 0) return pool;
-    if (typeof defaultRunner !== "string" || !/^ubuntu-(latest|\d\d\.\d\d)(-arm)?$/.test(defaultRunner)) {
-      throw new Error("Managed fallback needs a GitHub-hosted Ubuntu default runner");
+  function select(entries: MatrixEntry[], requested: string[] = []) {
+    const ids = new Set(requested);
+    const isLaptop = ({ id, runner }: MatrixEntry) => ids.has(id) || usesPbaRunnerPool(runner);
+    const pool = entries.filter(isLaptop);
+    if (pool.some(({ environment, needs_db }) => environment || needs_db)) {
+      throw new Error("Managed laptop checks cannot require an environment or a database service");
     }
-    const runner = defaultRunner;
-    return pool.map((entry) => ({ ...entry, runner, local_pnpm_store: undefined }));
+    const invalid = pool.find(({ runner }) => !usesPbaRunnerPool(runner) && !isHostedUbuntu(runner));
+    if (invalid) throw new Error(`Managed fallback for "${invalid.id}" needs a GitHub-hosted Ubuntu runner`);
+    if (mode === "without-pool") return entries.filter((entry) => !isLaptop(entry));
+
+    return pool.map((entry): MatrixEntry => {
+      const alreadyOnLaptop = usesPbaRunnerPool(entry.runner);
+      if (mode === "pool-only") {
+        if (alreadyOnLaptop) return entry;
+        return {
+          ...entry,
+          runner: ["self-hosted", "Linux", "X64", "pba-ci"],
+          ...(entry.setup === "node" ? { local_pnpm_store: true } : {}),
+        };
+      }
+
+      const runner = alreadyOnLaptop ? defaultRunner : entry.runner;
+      if (!isHostedUbuntu(runner)) {
+        throw new Error(`Managed fallback for "${entry.id}" needs a GitHub-hosted Ubuntu runner`);
+      }
+      return { ...entry, runner, local_pnpm_store: undefined };
+    });
   }
 
-  return { components: select(plan.components), gates: select(plan.gates) };
+  return {
+    components: select(plan.components, laptopPool?.components),
+    gates: select(plan.gates, laptopPool?.gates),
+  };
 }
