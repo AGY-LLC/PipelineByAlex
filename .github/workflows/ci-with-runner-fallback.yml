@@ -15,6 +15,10 @@ on:
         description: JSON list of command gates that share a hosted checkout.
         type: string
         default: '[]'
+      laptop_slots:
+        description: Distinct laptop runners needed to let additional checks queue. Zero requires assignment for every check.
+        type: number
+        default: 0
 
 jobs:
   hosted:
@@ -52,6 +56,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PBA_REF: ${{ inputs.pba_ref }}
           PBA_DISPATCH_REF: ${{ inputs.dispatch_ref }}
+          PBA_LAPTOP_SLOTS: ${{ inputs.laptop_slots }}
           PBA_BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           PBA_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         run: node .pba-tool/scripts/route-laptop.mjs

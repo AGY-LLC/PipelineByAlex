@@ -249,12 +249,30 @@ gates:
 ci:
   laptop_pool:
     gates: [app-unit]
+    runner_labels:
+      app-unit: laptop-slot-2
 ```
+
+Use the optional `runner_labels` mapping to assign selected checks to
+specific slots. Each label is required in addition to the pool labels in
+laptop CI. Ordinary CI and hosted fallback use their configured runner.
+
+When selected Node command gates use the same slot, list them under
+`ci.laptop_pool.shared_checkout_gates` to run their scripts in one laptop
+job. Use gates that can share a checkout and Node setup. Each gate runs in
+its own shell and any failed gate fails the job. Hosted fallback runs the
+individual gates on their configured runners.
 
 The workflow starts ordinary hosted checks while waiting for the laptop.
 It cancels unavailable attempts and runs the selected checks on GitHub.
 A failed check command on the laptop fails CI. The wrapper performs
 verification, and the caller can gate deployment on its aggregate result.
+
+If the selected checks can queue behind one another, set `laptop_slots`
+to the number of distinct laptop runners that must start work within the
+pickup window. Additional checks can then wait for a slot within the same
+completion deadline. The default requires every selected check to get a
+runner during pickup.
 
 Pass `shared_checkout_gates` to apply the same grouping to hosted checks
 and to jobs that fall back to GitHub. Laptop checks run individually.

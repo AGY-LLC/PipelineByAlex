@@ -1,16 +1,16 @@
 import type { MatrixEntry } from "./plan.js";
 import type { Config } from "./schema.js";
 
-const batchId = "source-checks";
-
 export function shareGateCheckout(
   config: Config,
   entries: MatrixEntry[],
   input = "[]",
+  mode = "as-configured",
 ): MatrixEntry[] {
+  const laptopGates = mode === "pool-only" ? config.ci.laptop_pool?.shared_checkout_gates : undefined;
   let value: unknown;
   try {
-    value = JSON.parse(input);
+    value = laptopGates ?? JSON.parse(input);
   } catch {
     throw new Error("shared_checkout_gates must be a JSON array of gate IDs");
   }
@@ -22,10 +22,11 @@ export function shareGateCheckout(
   if (selected.size !== value.length) {
     throw new Error("shared_checkout_gates contains duplicate gate IDs");
   }
+  const setup = laptopGates ? "node" : "none";
   for (const id of selected) {
     const gate = Object.hasOwn(config.gates, id) ? config.gates[id] : undefined;
-    if (gate?.type !== "command" || gate.setup !== "none" || gate.environment) {
-      throw new Error("Shared checkout requires a command gate with setup: none and no environment: " + id);
+    if (gate?.type !== "command" || gate.setup !== setup || gate.environment) {
+      throw new Error(`Shared checkout requires a command gate with setup: ${setup} and no environment: ${id}`);
     }
   }
 
@@ -33,13 +34,20 @@ export function shareGateCheckout(
   if (checks.length < 2) return entries;
 
   const first = checks[0]!;
+  const batchId = laptopGates ? "laptop-checks" : "source-checks";
   const otherJobs = entries.filter(({ id }) => !selected.has(id));
   if (otherJobs.some(({ id }) => id === batchId)) {
-    throw new Error("The shared checkout job conflicts with the source-checks gate");
+    throw new Error(`The shared checkout job conflicts with the ${batchId} gate`);
   }
   const runner = JSON.stringify(first.runner);
   if (checks.some((check) => JSON.stringify(check.runner) !== runner)) {
     throw new Error("All gates sharing a checkout must use the same runner");
+  }
+
+  if (laptopGates && checks.some(({ local_pnpm_store, node, pnpm }) =>
+    !local_pnpm_store || node !== first.node || pnpm !== first.pnpm
+  )) {
+    throw new Error("Laptop gates sharing a checkout must use the same Node and pnpm setup");
   }
 
   const script = [
