@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { hasErrors, type ValidationIssue } from "./schema.js";
 import { generateFiles, loadConfig } from "./generate.js";
 import { buildPlan } from "./plan.js";
+import { shareGateCheckout } from "./shared-checkout.js";
 
 // ---------------------------------------------------------------------------
 // pba CLI
@@ -127,9 +128,10 @@ function cmdPlan(args: Args): void {
     repository: process.env.GITHUB_REPOSITORY,
     nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
   });
+  const gates = shareGateCheckout(config, plan.gates, process.env.PBA_SHARED_CHECKOUT_GATES);
   writeOutputs({
     components: JSON.stringify(encodeScripts(plan.components)),
-    gates: JSON.stringify(encodeScripts(plan.gates)),
+    gates: JSON.stringify(encodeScripts(gates)),
     smoke: JSON.stringify(encodeScripts(plan.smoke)),
     deploy_enabled: String(plan.deploy.enabled),
     deploy_environment: plan.deploy.environment,
