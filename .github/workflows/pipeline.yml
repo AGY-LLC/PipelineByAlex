@@ -103,14 +103,19 @@ jobs:
         id: p
         env:
           PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
-        # event + base-ref let the interpreter decide which gates apply (e.g. a
-        # PR-only append-only check, or a preflight scoped to PRs into staging).
-        run: >-
-          node .pba-tool/bin/pba.mjs plan
-          --config "${{ inputs.config }}"
-          --ref "$GITHUB_REF"
-          --event "${{ github.event_name }}"
-          --base-ref "${{ github.base_ref }}"
+          BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == merge_group && ! "$MERGE_GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "A merge group requires a valid base SHA." >&2
+            exit 1
+          fi
+          node .pba-tool/bin/pba.mjs plan \
+            --config "${{ inputs.config }}" \
+            --ref "$GITHUB_REF" \
+            --event "$GITHUB_EVENT_NAME" \
+            --base-ref "$BASE_REF"
 
   # ── test: one job per component, fanned out from the plan ────────────────
   test:
@@ -205,11 +210,12 @@ jobs:
     env:
       SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shadow
       # DATABASE_URL / DIRECT_URL resolve from the bound Environment when a gate
-      # sets `environment` (else empty). BASE_REF is the PR target branch, used
-      # by append-only / merge-base checks.
+      # sets `environment` (else empty). The base ref and queue base SHA
+      # let history-aware checks compare the candidate with its target.
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       DIRECT_URL: ${{ secrets.DIRECT_URL }}
-      BASE_REF: ${{ github.base_ref }}
+      BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
+      MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920 # v2
@@ -243,6 +249,7 @@ jobs:
         env:
           PBA_SCRIPT_B64: ${{ matrix.gate.script_b64 }}
         run: |
+          export BASE_REF="${BASE_REF#refs/heads/}"
           printf '%s' "$PBA_SCRIPT_B64" | base64 -d > "$RUNNER_TEMP/pba-gate.sh"
           bash "$RUNNER_TEMP/pba-gate.sh"
 
@@ -288,7 +295,8 @@ jobs:
     # Wait for the stable aggregate check. Cancelled, failed, or timed-out
     # prerequisites can never reach this job; skipped deploy refs stay inert.
     if: >-
-      ${{ always() && needs.plan.result == 'success'
+      ${{ always() && github.event_name != 'merge_group'
+          && needs.plan.result == 'success'
           && needs.verify.result == 'success'
           && needs.plan.outputs.deploy_enabled == 'true' }}
     runs-on: ubuntu-26.04
