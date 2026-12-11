@@ -146,7 +146,9 @@ gates:
 The runner group must grant access to the repository and the workflow that
 defines the job. Use a scoped pilot to measure queue time and test duration.
 GitHub queues jobs until a matching runner is available. Workflows that
-require hosted fallback must route it explicitly.
+require hosted fallback must route it explicitly. Node checks on the shared
+pool use a runner-local pnpm store and install pnpm in their own job directory.
+Docker tests run the image ID built by that job.
 
 For multiple runner agents on one machine, check host-port usage before
 routing jobs to that pool. Jobs that publish the same port, such as the

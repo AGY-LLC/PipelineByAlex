@@ -321,6 +321,11 @@ export const configSchema = z
 
 export type Config = z.infer<typeof configSchema>;
 export type Defaults = z.infer<typeof defaultsSchema>;
+
+export function usesPbaRunnerPool(runner: Defaults["runner"]): boolean {
+  return Array.isArray(runner) ? runner.includes("pba-ci") : runner === "pba-ci";
+}
+
 export type Component = z.infer<typeof componentSchema>;
 export type Gate = z.infer<typeof gateSchema>;
 export type Target = z.infer<typeof targetSchema>;

@@ -1,4 +1,5 @@
-import type { Component, Config, Gate } from "../schema.js";
+import { pbaDockerCommands } from "../pba-docker.js";
+import { usesPbaRunnerPool, type Component, type Config, type Gate } from "../schema.js";
 import {
   checkoutStep,
   healthProbe,
@@ -23,7 +24,7 @@ import { emitDeployJobs } from "./deploy.js";
 // ---------------------------------------------------------------------------
 
 function nodeComponentJob(id: string, comp: Component, config: Config): Job {
-  const steps: Step[] = [checkoutStep(), ...setupNodeSteps(comp.dir, config.defaults)];
+  const steps: Step[] = [checkoutStep(), ...setupNodeSteps(comp.dir, config.defaults, resolveRunner(comp, config.defaults))];
   for (const step of comp.steps ?? []) {
     const cmd = nodeStepCommand(step);
     if (!cmd) continue;
@@ -47,27 +48,22 @@ function pythonComponentJob(id: string, comp: Component, config: Config): Job {
   // Docker-based python component: build the declared stages, run the test
   // image. Mirrors the nisatsu ai-service job.
   if (comp.docker) {
+    const runner = resolveRunner(comp, config.defaults);
+    const local = usesPbaRunnerPool(runner) ? pbaDockerCommands(comp.docker, comp.dir) : undefined;
     const ctx = comp.docker.context ?? comp.dir;
     const steps: Step[] = [checkoutStep()];
-    for (const target of comp.docker.targets) {
-      steps.push(
-        runStep(
-          `Build ${target} image`,
-          withRetry(
-            `docker build --target ${target} -t ${imageTag(comp.dir, target)} ${ctx}`,
-          ),
-        ),
-      );
+    const builds = local?.builds ?? comp.docker.targets.map((target) => ({
+      target, run: `docker build --target ${target} -t ${imageTag(comp.dir, target)} ${ctx}`,
+    }));
+    for (const { target, run } of builds) {
+      steps.push(runStep(`Build ${target} image`, withRetry(run)));
     }
     const testTarget = comp.docker.test ?? (comp.docker.targets.includes("test") ? "test" : undefined);
-    if (testTarget) {
-      steps.push(
-        runStep("Run tests in image", `docker run --rm ${imageTag(comp.dir, testTarget)}`),
-      );
-    }
+    const test = local?.test ?? (testTarget ? `docker run --rm ${imageTag(comp.dir, testTarget)}` : undefined);
+    if (test) steps.push(runStep("Run tests in image", test));
     return {
       name: `${title(id)} (docker build + tests)`,
-      "runs-on": resolveRunner(comp, config.defaults),
+      "runs-on": runner,
       steps,
     };
   }
@@ -99,7 +95,7 @@ function attachPostgres(job: Job, comp: Component): void {
 function gateJob(id: string, gate: Gate, config: Config): Job {
   const runner = gate.runner ?? config.defaults.runner;
   if (gate.type === "pnpm-audit") {
-    const steps: Step[] = [checkoutStep(), ...setupNodeSteps(gate.dirs[0]!, config.defaults)];
+    const steps: Step[] = [checkoutStep(), ...setupNodeSteps(gate.dirs[0]!, config.defaults, runner)];
     for (const dir of gate.dirs) {
       steps.push(
         runStep(
@@ -119,7 +115,7 @@ function gateJob(id: string, gate: Gate, config: Config): Job {
   if (gate.type === "command") {
     const steps: Step[] = [checkoutStep(gate.full_history ? { fetchDepth: 0 } : undefined)];
     if (gate.setup === "node") {
-      steps.push(...setupNodeSteps(gate.dir, config.defaults));
+      steps.push(...setupNodeSteps(gate.dir, config.defaults, runner));
       // Explicit `installs` list (multi-workspace) wins over single gate.dir.
       const dirs = gate.installs ?? (gate.install ? [gate.dir] : []);
       for (const dir of dirs) {
@@ -165,7 +161,7 @@ function gateJob(id: string, gate: Gate, config: Config): Job {
     services: { shadow: postgresService("postgres:16", "shadow") },
     steps: [
       checkoutStep(),
-      ...setupNodeSteps(gate.dir, config.defaults),
+      ...setupNodeSteps(gate.dir, config.defaults, runner),
       runStep("Install deps", "pnpm install --frozen-lockfile", { dir: gate.dir }),
       runStep("Check schema ↔ migrations drift", "pnpm run db:migrate:drift-check", {
         dir: gate.dir,
