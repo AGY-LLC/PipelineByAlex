@@ -7,10 +7,21 @@ function shellArgument(value: string): string {
 // Agents in the pool share a Docker daemon. Use the image ID written by this
 // build rather than mutable tags which another job can change mid-test.
 export function pbaDockerCommands(docker: NonNullable<Component["docker"]>, dir: string) {
+  const context = shellArgument(docker.context ?? dir);
+  if (docker.verify) {
+    const build = "docker buildx build --progress=plain --output=type=cacheonly";
+    const verify = shellArgument(docker.verify);
+    return {
+      builds: docker.targets.map((target) => ({
+        target,
+        run: `${build} --target ${shellArgument(target)} ${context}`,
+      })),
+      test: `${build} --target ${verify} --no-cache-filter ${verify} ${context}`,
+    };
+  }
   const test = docker.test ?? (docker.targets.includes("test") ? "test" : undefined);
   const targets = [...new Set(test ? [...docker.targets, test] : docker.targets)];
   const imageFile = '"$RUNNER_TEMP/pba-test-image"';
-  const context = shellArgument(docker.context ?? dir);
   return {
     builds: targets.map((target) => ({
       target,

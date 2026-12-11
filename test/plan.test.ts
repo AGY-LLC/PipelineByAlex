@@ -268,6 +268,29 @@ test("a merge group cannot deploy even when its ref matches a deploy branch", ()
   assert.equal(plan.deploy.script, "");
 });
 
+test("a lockfile-only command gate can skip the package store cache", () => {
+  const { config, issues } = parseConfig({
+    version: 1,
+    ci: {},
+    gates: {
+      lockfile: { type: "command", setup: "node", install: false, cache: false, run: "node audit.mjs" },
+      test: { type: "command", setup: "node", run: "pnpm test" },
+    },
+  });
+  assert.ok(config);
+  assert.deepEqual(issues, []);
+  const plan = buildPlan(config, "refs/heads/staging");
+  assert.equal(plan.gates[0]?.cache_path, "");
+  assert.doesNotMatch(plan.gates[0]!.script, /pnpm install/);
+  assert.match(plan.gates[0]!.script, /node audit.mjs/);
+  assert.equal(plan.gates[1]?.cache_path, "./pnpm-lock.yaml");
+
+  const job = buildCiWorkflow(config).jobs.lockfile!;
+  assert.ok("steps" in job);
+  const setupNode = job.steps.find(({ name }) => name === "Setup Node");
+  assert.deepEqual(setupNode?.with, { "node-version": config.defaults.node });
+});
+
 test("command gate: environment binds + multi-dir installs", () => {
   const config = gatesCfg({
     preflight: { type: "command", base: ["staging"], environment: "staging", setup: "node", run: "sh scripts/preflight.sh" },
@@ -398,4 +421,88 @@ test("Sentry opt-in fails planning before deploy if the target or Environment ch
   config.targets["migrate-staging"]!.environment = "staging";
   config.deploy.staging!.order.reverse();
   assert.throws(() => buildPlan(config, "refs/heads/staging", sentryOptions), /final web-staging CLI target/);
+});
+
+test("cache-only Docker verification builds production and executes a fresh test stage", () => {
+  const { config } = parseConfig({
+    version: 1,
+    ci: { push: ["main"] },
+    components: {
+      ai: {
+        dir: "ai-service",
+        language: "python",
+        docker: { targets: ["production"], verify: "ci-verification" },
+      },
+    },
+  });
+  assert.ok(config);
+  const production = "docker buildx build --progress=plain --output=type=cacheonly --target 'production' 'ai-service'";
+  const verify = "docker buildx build --progress=plain --output=type=cacheonly --target 'ci-verification' --no-cache-filter 'ci-verification' 'ai-service'";
+  const script = buildPlan(config, "refs/heads/main").components[0]?.script;
+  assert.equal(script, ["set -euo pipefail", production, verify].join("\n"));
+
+  const job = buildCiWorkflow(config).jobs.ai;
+  assert.ok(job && "steps" in job);
+  assert.ok(String(job.steps.find((step) => step.name === "Build production image")?.run).includes(production));
+  assert.equal(job.steps.find((step) => step.name === "Run BuildKit verification")?.run, verify);
+});
+
+test("cache-only Docker verification rejects an ambiguous test route", () => {
+  const { config, issues } = parseConfig({
+    version: 1,
+    ci: { push: ["main"] },
+    components: {
+      ai: { dir: "ai", language: "python", docker: { test: "test", verify: "verify" } },
+    },
+  });
+  assert.equal(config, undefined);
+  assert.ok(issues.some((issue) => issue.path === "components.ai.docker.verify"));
+});
+
+test("staging reuses only opted-in checks that ran in the verified merge group", () => {
+  const config = stagingSentryConfig();
+  config.gates.offline = {
+    type: "command", name: "Offline", setup: "none", dir: ".", install: false,
+    full_history: false, run: "true",
+  };
+  config.gates["staging-push"] = {
+    ...config.gates.offline, on: ["push"],
+  };
+  config.gates["deployed-staging"] = {
+    ...config.gates.offline, environment: "staging",
+  };
+  config.ci.reuse_merge_group = {
+    components: ["server"],
+    gates: ["offline", "staging-push", "deployed-staging"],
+  };
+  const defaultStaging = buildPlan(config, "refs/heads/staging", { event: "push" });
+  const reuseStaging = buildPlan(config, "refs/heads/staging", {
+    event: "push", verifiedMergeGroupRun: "12345",
+  });
+  assert.deepEqual(reuseStaging.components, defaultStaging.components.filter(({ id }) => id !== "server"));
+  assert.deepEqual(reuseStaging.gates, defaultStaging.gates.filter(({ id }) => id !== "offline"));
+  assert.deepEqual(reuseStaging.deploy, defaultStaging.deploy);
+  assert.equal(reuseStaging.deploy.enabled, true);
+});
+
+test("missing or invalid merge-group evidence leaves the full staging plan", () => {
+  const config = stagingSentryConfig();
+  config.ci.reuse_merge_group = { components: ["server"], gates: [] };
+  const expected = buildPlan(config, "refs/heads/staging", { event: "push" });
+  for (const verifiedMergeGroupRun of [undefined, "", "0", "not-a-run"]) {
+    assert.deepEqual(buildPlan(config, "refs/heads/staging", { event: "push", verifiedMergeGroupRun }), expected);
+  }
+});
+
+test("merge-group evidence cannot affect pull requests, the queue or a main push", () => {
+  const config = stagingSentryConfig();
+  config.ci.reuse_merge_group = { components: ["server"], gates: ["audit"] };
+  for (const options of [
+    { ref: "refs/pull/12/merge", event: "pull_request", baseRef: "staging" },
+    { ref: "refs/heads/gh-readonly-queue/staging/pr-12", event: "merge_group", baseRef: "staging" },
+    { ref: "refs/heads/main", event: "push" },
+  ]) {
+    const { ref, ...context } = options;
+    assert.deepEqual(buildPlan(config, ref, { ...context, verifiedMergeGroupRun: "12345" }), buildPlan(config, ref, context));
+  }
 });

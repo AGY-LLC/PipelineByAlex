@@ -39,6 +39,8 @@ export interface PlanOptions {
   suite?: string; // run only this smoke suite (empty = all)
   repository?: string;
   nisatsuStagingSentry?: boolean;
+  verifiedMergeGroupRun?: string;
+  managedLaptopAttempt?: boolean;
 }
 
 export interface DeployPlan {
@@ -113,7 +115,7 @@ function nodeComponentScript(comp: Component): string {
 
 function pythonDockerScript(comp: Component, sharedDaemon: boolean): string {
   const docker = comp.docker!;
-  if (sharedDaemon) {
+  if (docker.verify || sharedDaemon) {
     const { builds, test } = pbaDockerCommands(docker, comp.dir);
     return [SH, ...builds.map(({ run }) => run), ...(test ? [test] : [])].join("\n");
   }
@@ -137,7 +139,7 @@ function pythonPlainScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function componentEntry(id: string, comp: Component, config: Config): MatrixEntry {
+function componentEntry(id: string, comp: Component, config: Config, managedLaptop: boolean): MatrixEntry {
   const runner = comp.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
   const python = comp.python ?? config.defaults.python;
@@ -171,7 +173,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
       cache_path: "",
       needs_db,
       ...common,
-      script: pythonDockerScript(comp, usesPbaRunnerPool(runner)),
+      script: pythonDockerScript(comp, managedLaptop || usesPbaRunnerPool(runner)),
     };
   }
   return {
@@ -269,7 +271,7 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
     node,
     python,
     runner,
-    cache_path: gate.setup === "node" ? `${gate.dir}/pnpm-lock.yaml` : "",
+    cache_path: gate.setup === "node" && gate.cache !== false ? `${gate.dir}/pnpm-lock.yaml` : "",
     needs_db: false,
     fetch_depth: gate.full_history ? 0 : 1,
     environment: gate.environment ?? "",
@@ -472,8 +474,9 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     throw new Error("A merge group requires a target branch.");
   }
   const gateEvent = opts.event === "merge_group" ? "pull_request" : opts.event;
+  const laptopComponents = new Set(opts.managedLaptopAttempt ? config.ci.laptop_pool?.components : []);
   const components = Object.entries(config.components).map(([id, comp]) =>
-    componentEntry(id, comp, config),
+    componentEntry(id, comp, config, laptopComponents.has(id)),
   );
   const gates = Object.entries(config.gates)
     .filter(([, gate]) => gateApplies(gate, gateEvent, baseRef))
@@ -482,5 +485,18 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     .filter(([id]) => !opts.suite || id === opts.suite)
     .map(([id, suite]) => smokeEntry(id, suite, config));
   const deploy = buildDeployPlan(config, ref, opts);
-  return { components, gates, smoke, deploy };
+  const plan: Plan = { components, gates, smoke, deploy };
+  const reuse = config.ci.reuse_merge_group;
+  if (!reuse || opts.event !== "push" || ref !== "refs/heads/staging" ||
+      !/^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "")) {
+    return plan;
+  }
+  return {
+    ...plan,
+    components: components.filter(({ id }) => !reuse.components.includes(id)),
+    gates: gates.filter(({ id, environment }) =>
+      environment !== "" || !reuse.gates.includes(id) ||
+      !gateApplies(config.gates[id]!, "pull_request", "staging"),
+    ),
+  };
 }

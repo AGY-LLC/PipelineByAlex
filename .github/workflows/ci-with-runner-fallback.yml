@@ -1,0 +1,94 @@
+name: PBA CI with laptop fallback
+
+on:
+  workflow_call:
+    inputs:
+      pba_ref:
+        description: Immutable PipelineByAlex revision, matching the reusable workflow pin.
+        type: string
+        required: true
+      dispatch_ref:
+        description: Branch containing the trusted laptop dispatch entry in ci.yml.
+        type: string
+        required: true
+      shared_checkout_gates:
+        description: JSON list of command gates that share a hosted checkout.
+        type: string
+        default: '[]'
+
+jobs:
+  hosted:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pipeline.yml
+    with:
+      pba_ref: ${{ inputs.pba_ref }}
+      runner_mode: without-pool
+      shared_checkout_gates: ${{ inputs.shared_checkout_gates }}
+
+  route:
+    # Fork code stays on GitHub-hosted infrastructure.
+    if: >-
+      (github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'push' || github.event_name == 'merge_group'
+    runs-on: ubuntu-slim
+    timeout-minutes: 6
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      outcome: ${{ steps.attempt.outputs.outcome }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: AGY-LLC/PipelineByAlex
+          ref: ${{ inputs.pba_ref }}
+          path: .pba-tool
+          persist-credentials: false
+      - name: Run or hand off the laptop checks
+        id: attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PBA_REF: ${{ inputs.pba_ref }}
+          PBA_DISPATCH_REF: ${{ inputs.dispatch_ref }}
+          PBA_BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
+          PBA_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: node .pba-tool/scripts/route-laptop.mjs
+
+  fallback:
+    if: >-
+      !cancelled() && (needs.route.result == 'skipped' ||
+        (needs.route.result == 'success' && needs.route.outputs.outcome == 'fallback'))
+    needs: route
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pipeline.yml
+    with:
+      pba_ref: ${{ inputs.pba_ref }}
+      runner_mode: pool-on-hosted
+      shared_checkout_gates: ${{ inputs.shared_checkout_gates }}
+
+  verify:
+    if: ${{ !cancelled() }}
+    needs: [hosted, route, fallback]
+    runs-on: ubuntu-slim
+    timeout-minutes: 3
+    steps:
+      - name: Require the complete CI result
+        env:
+          HOSTED: ${{ needs.hosted.result }}
+          ROUTE: ${{ needs.route.result }}
+          OUTCOME: ${{ needs.route.outputs.outcome }}
+          FALLBACK: ${{ needs.fallback.result }}
+        run: |
+          set -eu
+          if [ "$HOSTED" = success ]; then
+            case "$ROUTE/$OUTCOME/$FALLBACK" in
+              success/passed/skipped|success/fallback/success|skipped//success)
+                exit 0
+                ;;
+            esac
+          fi
+          echo "CI incomplete: hosted=$HOSTED route=$ROUTE outcome=$OUTCOME fallback=$FALLBACK" >&2
+          exit 1

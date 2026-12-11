@@ -50,10 +50,16 @@ export const dockerSchema = z
     targets: z.array(z.string()).default(["production"]),
     // The image target to run as the test suite (docker run --rm img:<t>).
     test: z.string().optional(),
+    // A stage that runs the tests during the build instead of loading an image.
+    verify: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/).optional(),
     // Build context directory (defaults to the component dir).
     context: z.string().optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ test, verify, targets }) => !verify || (!test && !targets.includes(verify)), {
+    path: ["verify"],
+    message: "Use a separate verification stage without docker.test",
+  });
 
 export const componentSchema = z
   .object({
@@ -115,6 +121,8 @@ export const gateSchema = z.discriminatedUnion("type", [
       // What toolchain to set up before running. `node` also installs deps.
       setup: z.enum(["node", "python", "none"]).default("none"),
       install: z.boolean().default(true),
+      // A Node command that reads only lockfiles can skip the pnpm store cache.
+      cache: z.boolean().optional(),
       // Extra workspace dirs to `pnpm install` before running (node only).
       // Use when a check spans multiple workspaces — e.g. a license manifest
       // generated from BOTH server and app dependency closures. When set, this
@@ -140,6 +148,11 @@ export const gateSchema = z.discriminatedUnion("type", [
 
 // ---- ci triggers ----------------------------------------------------------
 
+const ciJobSelectionSchema = z.object({
+  components: z.array(z.string()).default([]),
+  gates: z.array(z.string()).default([]),
+}).strict();
+
 export const ciSchema = z
   .object({
     push: z.array(branchName).default([]),
@@ -148,6 +161,12 @@ export const ciSchema = z
     tags: z.array(z.string()).default([]),
     // Cancel superseded in-flight runs on the same ref.
     cancelInProgress: z.boolean().default(true),
+    // Checks that depend only on the revision and can use a successful
+    // staging merge-group run as evidence.
+    reuse_merge_group: ciJobSelectionSchema.optional(),
+    // Managed CI may run these checks on the laptop. The configured runner
+    // still supplies ordinary CI and the hosted fallback.
+    laptop_pool: ciJobSelectionSchema.optional(),
   })
   .strict();
 
@@ -385,6 +404,19 @@ export function parseConfig(raw: unknown): ParseResult {
   const gateIds = new Set(Object.keys(config.gates));
   const targetIds = new Set(Object.keys(config.targets));
   const ciJobIds = new Set([...componentIds, ...gateIds]);
+  for (const selection of ["reuse_merge_group", "laptop_pool"] as const) {
+    for (const [kind, defined] of [["components", componentIds], ["gates", gateIds]] as const) {
+      for (const id of config.ci[selection]?.[kind] ?? []) {
+        if (!defined.has(id)) {
+          issues.push({
+            path: `ci.${selection}.${kind}`,
+            message: `"${id}" is not a defined entry in ${kind}`,
+            severity: "error",
+          });
+        }
+      }
+    }
+  }
 
   // Deploy chains: every needs_ci must be a real CI job; every order entry a
   // real target; vercel git-integration in an order is a no-op gate (warn).
