@@ -25,6 +25,10 @@ on:
         description: JSON list of read-only command gate IDs that share one checkout.
         type: string
         default: '[]'
+      verified_merge_group_run:
+        description: Successful exact-revision staging run from the verify-merge-group action.
+        type: string
+        default: ''
     secrets:
       PBA_READ_TOKEN:
         description: Optional token for a private PipelineByAlex repository.
@@ -110,6 +114,7 @@ jobs:
           PBA_SHARED_CHECKOUT_GATES: ${{ inputs.shared_checkout_gates }}
           BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PBA_VERIFIED_MERGE_GROUP_RUN: ${{ inputs.verified_merge_group_run }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == merge_group && ! "$MERGE_GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then

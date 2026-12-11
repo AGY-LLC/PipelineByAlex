@@ -184,6 +184,27 @@ and have no bound GitHub Environment. Each applicable check gets its own
 shell and log section. The job checks out full history if any selected
 check needs it. Every check runs and the job fails if any check fails.
 
+### Reuse completed merge-queue checks on staging
+
+Repositories that use a merge queue can reuse revision-only checks when GitHub
+pushes the same verified commit to staging. Add the checks to
+`ci.reuse_merge_group.components` and `ci.reuse_merge_group.gates` by ID. Gates
+that read a deployed environment or depend on the push event belong in the
+staging run.
+
+In your CI caller, add a separate `ubuntu-slim` job with `actions: read` for
+a staging push. Call `AGY-LLC/pipelinebyalex/.github/actions/verify-merge-group`
+in that job. Pin the action, the reusable pipeline, and their `pba_ref` inputs
+to the same commit. Pass the action's `run_id` output to the reusable pipeline
+as `verified_merge_group_run`. Let the CI call run when the evidence job is
+skipped or fails, and pass an empty input in those cases.
+
+The action requires a successful `ci / verify` from the same workflow,
+repository, staging queue, base commit, head commit, and pipeline revision.
+Unavailable evidence triggers full CI. The staging run still records its own
+`ci / verify` before the existing deployment job. Pull requests, merge
+groups, and main pushes run all their configured checks.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*

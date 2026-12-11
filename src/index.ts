@@ -127,6 +127,7 @@ function cmdPlan(args: Args): void {
     suite: args.suite || undefined,
     repository: process.env.GITHUB_REPOSITORY,
     nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
+    verifiedMergeGroupRun: process.env.PBA_VERIFIED_MERGE_GROUP_RUN,
   });
   const gates = shareGateCheckout(config, plan.gates, process.env.PBA_SHARED_CHECKOUT_GATES);
   writeOutputs({
