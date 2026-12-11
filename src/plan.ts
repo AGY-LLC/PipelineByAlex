@@ -113,7 +113,7 @@ function nodeComponentScript(comp: Component): string {
 
 function pythonDockerScript(comp: Component, sharedDaemon: boolean): string {
   const docker = comp.docker!;
-  if (sharedDaemon) {
+  if (docker.verify || sharedDaemon) {
     const { builds, test } = pbaDockerCommands(docker, comp.dir);
     return [SH, ...builds.map(({ run }) => run), ...(test ? [test] : [])].join("\n");
   }

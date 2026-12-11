@@ -154,6 +154,22 @@ For multiple runner agents on one machine, check host-port usage before
 routing jobs to that pool. Jobs that publish the same port, such as the
 PostgreSQL service on port 5432, need separate hosts or serial execution.
 
+### Verify a Docker build without loading images
+
+If a Python component only uses its Docker images for CI, set
+`docker.verify` to a Dockerfile stage that runs the suite. For example:
+
+```yaml
+docker:
+  targets: [production]
+  verify: ci-verification
+```
+
+PBA builds the configured targets with BuildKit's cache-only output. It
+runs the verification stage with that stage's cache disabled, so the test
+command executes on every run. The `docker.test` option runs a suite in a
+loaded image. Deployment builds its release image separately.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*

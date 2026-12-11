@@ -399,3 +399,39 @@ test("Sentry opt-in fails planning before deploy if the target or Environment ch
   config.deploy.staging!.order.reverse();
   assert.throws(() => buildPlan(config, "refs/heads/staging", sentryOptions), /final web-staging CLI target/);
 });
+
+test("cache-only Docker verification builds production and executes a fresh test stage", () => {
+  const { config } = parseConfig({
+    version: 1,
+    ci: { push: ["main"] },
+    components: {
+      ai: {
+        dir: "ai-service",
+        language: "python",
+        docker: { targets: ["production"], verify: "ci-verification" },
+      },
+    },
+  });
+  assert.ok(config);
+  const production = "docker buildx build --progress=plain --output=type=cacheonly --target 'production' 'ai-service'";
+  const verify = "docker buildx build --progress=plain --output=type=cacheonly --target 'ci-verification' --no-cache-filter 'ci-verification' 'ai-service'";
+  const script = buildPlan(config, "refs/heads/main").components[0]?.script;
+  assert.equal(script, ["set -euo pipefail", production, verify].join("\n"));
+
+  const job = buildCiWorkflow(config).jobs.ai;
+  assert.ok(job && "steps" in job);
+  assert.ok(String(job.steps.find((step) => step.name === "Build production image")?.run).includes(production));
+  assert.equal(job.steps.find((step) => step.name === "Run BuildKit verification")?.run, verify);
+});
+
+test("cache-only Docker verification rejects an ambiguous test route", () => {
+  const { config, issues } = parseConfig({
+    version: 1,
+    ci: { push: ["main"] },
+    components: {
+      ai: { dir: "ai", language: "python", docker: { test: "test", verify: "verify" } },
+    },
+  });
+  assert.equal(config, undefined);
+  assert.ok(issues.some((issue) => issue.path === "components.ai.docker.verify"));
+});

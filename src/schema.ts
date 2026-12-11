@@ -50,10 +50,16 @@ export const dockerSchema = z
     targets: z.array(z.string()).default(["production"]),
     // The image target to run as the test suite (docker run --rm img:<t>).
     test: z.string().optional(),
+    // A stage that runs the tests during the build instead of loading an image.
+    verify: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/).optional(),
     // Build context directory (defaults to the component dir).
     context: z.string().optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ test, verify, targets }) => !verify || (!test && !targets.includes(verify)), {
+    path: ["verify"],
+    message: "Use a separate verification stage without docker.test",
+  });
 
 export const componentSchema = z
   .object({
