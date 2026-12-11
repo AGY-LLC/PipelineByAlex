@@ -168,6 +168,7 @@ export const ciSchema = z
     // still supplies ordinary CI and the hosted fallback.
     laptop_pool: ciJobSelectionSchema.extend({
       runner_labels: z.record(z.string(), z.string().min(1)).optional(),
+      shared_checkout_gates: z.array(z.string()).min(2).optional(),
     }).optional(),
   })
   .strict();
@@ -431,6 +432,16 @@ export function parseConfig(raw: unknown): ParseResult {
           severity: "error",
         });
       }
+    }
+  }
+
+  for (const id of laptopPool?.shared_checkout_gates ?? []) {
+    if (!laptopPool?.gates.includes(id)) {
+      issues.push({
+        path: "ci.laptop_pool.shared_checkout_gates",
+        message: `"${id}" must be selected as a gate in the laptop pool`,
+        severity: "error",
+      });
     }
   }
 

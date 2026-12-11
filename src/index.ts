@@ -134,7 +134,7 @@ function cmdPlan(args: Args): void {
     managedLaptopAttempt: mode === "pool-only",
   });
   const selection = selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool);
-  const gates = shareGateCheckout(config, selection.gates, process.env.PBA_SHARED_CHECKOUT_GATES);
+  const gates = shareGateCheckout(config, selection.gates, process.env.PBA_SHARED_CHECKOUT_GATES, mode);
   writeOutputs({
     components: JSON.stringify(encodeScripts(selection.components)),
     gates: JSON.stringify(encodeScripts(gates)),
