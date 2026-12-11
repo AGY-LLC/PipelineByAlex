@@ -256,6 +256,12 @@ It cancels unavailable attempts and runs the selected checks on GitHub.
 A failed check command on the laptop fails CI. The wrapper performs
 verification, and the caller can gate deployment on its aggregate result.
 
+If the selected checks can queue behind one another, set `laptop_slots`
+to the number of distinct laptop runners that must start work within the
+pickup window. Additional checks can then wait for a slot within the same
+completion deadline. The default requires every selected check to get a
+runner during pickup.
+
 Pass `shared_checkout_gates` to apply the same grouping to hosted checks
 and to jobs that fall back to GitHub. Laptop checks run individually.
 

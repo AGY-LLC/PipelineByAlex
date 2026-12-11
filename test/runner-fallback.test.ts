@@ -24,11 +24,12 @@ const { routeLaptop, repositoryActionsRequest } = await import(new URL("../scrip
     completionMs: number;
     observationMs?: number;
     stopAfterPickup?: boolean;
+    laptopSlots?: number;
     attempt?: LaptopAttempt;
   }): Promise<{ outcome: string; attempt?: LaptopAttempt }>;
 };
 
-function attempt(jobResponses: unknown[][]) {
+function attempt(jobResponses: unknown[][], laptopSlots = 0) {
   let time = 0;
   const calls: Array<{ method: string; path: string; body?: unknown }> = [];
   const result = routeLaptop({
@@ -43,6 +44,7 @@ function attempt(jobResponses: unknown[][]) {
     async pause(ms) { time += ms; },
     pickupMs: 8_000,
     completionMs: 20_000,
+    laptopSlots,
   });
   return { result, calls };
 }
@@ -64,6 +66,46 @@ test("cancels a partially assigned attempt before retrying the selection on GitH
   const { result, calls } = attempt([jobs, jobs, jobs]);
   assert.equal((await result).outcome, "fallback");
   assert.deepEqual(calls.at(-1), { method: "POST", path: "runs/42/cancel", body: undefined });
+});
+
+test("two distinct laptop slots can run a third queued check", async () => {
+  const first = { ...laptop, runner_id: 73 };
+  const second = { ...laptop, name: "pba-pool / gates", runner_id: 74 };
+  const third = { ...laptop, name: "pba-pool / bundle", status: "queued" };
+  const { result, calls } = attempt([
+    [first, second, third],
+    [],
+    [first, third],
+    [{ ...first, status: "completed" }, second, { ...third, status: "in_progress", runner_id: 73 }],
+    [proof],
+  ], 2);
+  assert.equal((await result).outcome, "passed");
+  assert.equal(calls.filter(({ method }) => method === "GET").length, 5);
+  assert.equal(calls.some(({ path }) => path.endsWith("/cancel")), false);
+});
+
+test("a completed check and a running check on one runner count as one slot", async () => {
+  const jobs = [
+    { ...laptop, status: "completed", runner_id: 73 },
+    { ...laptop, name: "pba-pool / gates", runner_id: 73 },
+    { ...laptop, name: "pba-pool / bundle", status: "queued" },
+  ];
+  const { result, calls } = attempt([jobs, jobs, jobs], 2);
+  assert.equal((await result).outcome, "fallback");
+  assert.equal(calls.filter(({ method }) => method === "GET").length, 3);
+  assert.equal(calls.at(-1)?.path, "runs/42/cancel");
+});
+
+test("an opted-in queue still has the original completion deadline", async () => {
+  const jobs = [
+    { ...laptop, runner_id: 73 },
+    { ...laptop, runner_id: 74 },
+    { ...laptop, status: "queued" },
+  ];
+  const { result, calls } = attempt(Array.from({ length: 6 }, () => jobs), 2);
+  assert.equal((await result).outcome, "fallback");
+  assert.equal(calls.filter(({ method }) => method === "GET").length, 5);
+  assert.equal(calls.at(-1)?.path, "runs/42/cancel");
 });
 
 test("a failing check command on the laptop fails the route", async () => {

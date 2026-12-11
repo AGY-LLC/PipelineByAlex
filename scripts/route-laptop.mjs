@@ -8,13 +8,17 @@ const workStep = "Run PBA check";
 export async function routeLaptop({
   request, ref, context, signal, now = Date.now, pause = delay,
   pickupMs = 55_000, completionMs = 270_000, observationMs = Infinity,
-  stopAfterPickup = false, attempt, log = () => {},
+  stopAfterPickup = false, laptopSlots = 0, attempt, log = () => {},
 }) {
+  if (!Number.isSafeInteger(laptopSlots) || laptopSlots < 0) {
+    throw new Error("laptop_slots must be a nonnegative integer.");
+  }
   const fallback = (reason) => ({ outcome: "fallback", reason });
   const started = attempt?.startedAt ?? now();
   let runId;
   let leaveRunning = false;
   let checkResumedAttempt = Boolean(attempt);
+  let queueHasCapacity = false;
   try {
     if (attempt) {
       if (!Number.isSafeInteger(attempt.runId) || attempt.runId < 1 ||
@@ -56,12 +60,19 @@ export async function routeLaptop({
         }
         return fallback("The laptop could not complete verification.");
       }
-      const allAssigned = poolJobs.length > 0 &&
-        poolJobs.every(({ status }) => status === "in_progress" || status === "completed");
-      if (!attempt && !allAssigned && now() - started >= pickupMs) {
+      const assigned = poolJobs.filter(({ status }) => status === "in_progress" || status === "completed");
+      if (laptopSlots > 0 && !queueHasCapacity) {
+        const runners = new Set(assigned.map(({ runner_id }) => runner_id)
+          .filter((id) => Number.isSafeInteger(id) && id > 0));
+        queueHasCapacity = runners.size >= laptopSlots;
+      }
+      const pickedUp = laptopSlots === 0
+        ? poolJobs.length > 0 && assigned.length === poolJobs.length
+        : queueHasCapacity;
+      if (!attempt && !pickedUp && now() - started >= pickupMs) {
         return fallback("The laptop pool did not pick up the checks before the deadline.");
       }
-      if (!attempt && allAssigned && stopAfterPickup) {
+      if (!attempt && pickedUp && stopAfterPickup) {
         leaveRunning = true;
         return {
           outcome: "assigned",
@@ -122,6 +133,7 @@ async function run() {
   const result = await routeLaptop({
     ref: process.env.PBA_DISPATCH_REF,
     context,
+    laptopSlots: Number(process.env.PBA_LAPTOP_SLOTS ?? "0"),
     signal: signal.signal,
     log: console.log,
     request: repositoryActionsRequest(process.env.GITHUB_API_URL, process.env.GITHUB_REPOSITORY, process.env.GH_TOKEN),
