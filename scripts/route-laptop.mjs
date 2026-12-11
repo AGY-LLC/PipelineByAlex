@@ -7,22 +7,34 @@ const workStep = "Run PBA check";
 
 export async function routeLaptop({
   request, ref, context, signal, now = Date.now, pause = delay,
-  pickupMs = 55_000, completionMs = 270_000, log = () => {},
+  pickupMs = 55_000, completionMs = 270_000, observationMs = Infinity,
+  stopAfterPickup = false, attempt, log = () => {},
 }) {
   const fallback = (reason) => ({ outcome: "fallback", reason });
-  const started = now();
+  const started = attempt?.startedAt ?? now();
   let runId;
-  let verified = false;
+  let leaveRunning = false;
+  let checkResumedAttempt = Boolean(attempt);
   try {
-    const response = await request("POST", "workflows/ci.yml/dispatches", {
-      ref, inputs: { pba_laptop_context: JSON.stringify(context) },
-    }, signal);
-    runId = response?.workflow_run_id;
-    if (!Number.isSafeInteger(runId) || runId < 1) {
-      return fallback("GitHub did not return a laptop attempt ID.");
+    if (attempt) {
+      if (!Number.isSafeInteger(attempt.runId) || attempt.runId < 1 ||
+          !Number.isSafeInteger(attempt.startedAt) || attempt.startedAt < 0) {
+        return fallback("The saved laptop attempt is invalid.");
+      }
+      runId = attempt.runId;
+    } else {
+      const response = await request("POST", "workflows/ci.yml/dispatches", {
+        ref, inputs: { pba_laptop_context: JSON.stringify(context) },
+      }, signal);
+      runId = response?.workflow_run_id;
+      if (!Number.isSafeInteger(runId) || runId < 1) {
+        return fallback("GitHub did not return a laptop attempt ID.");
+      }
+      log("Laptop attempt " + runId);
     }
-    log("Laptop attempt " + runId);
-    while (!signal?.aborted && now() - started < completionMs) {
+    const deadline = Math.min(started + completionMs, now() + observationMs);
+    while (!signal?.aborted && (checkResumedAttempt || now() < deadline)) {
+      checkResumedAttempt = false;
       let jobs = [];
       try {
         const response = await request("GET", "runs/" + runId + "/attempts/1/jobs?per_page=100", undefined, signal);
@@ -38,7 +50,7 @@ export async function routeLaptop({
       }
       const verify = jobs.find((job) => job.name === "pba-pool / verify " + context.sha);
       if (verify?.status === "completed") {
-        verified = true;
+        leaveRunning = true;
         if (verify.conclusion === "success") {
           return { outcome: "passed", reason: "Laptop checks passed on " + context.sha };
         }
@@ -46,16 +58,25 @@ export async function routeLaptop({
       }
       const allAssigned = poolJobs.length > 0 &&
         poolJobs.every(({ status }) => status === "in_progress" || status === "completed");
-      if (!allAssigned && now() - started >= pickupMs) {
+      if (!attempt && !allAssigned && now() - started >= pickupMs) {
         return fallback("The laptop pool did not pick up the checks before the deadline.");
       }
-      await pause(4_000, undefined, { signal });
+      if (!attempt && allAssigned && stopAfterPickup) {
+        leaveRunning = true;
+        return {
+          outcome: "assigned",
+          reason: "The laptop pool picked up the checks.",
+          attempt: { runId, startedAt: started },
+        };
+      }
+      const remaining = deadline - now();
+      if (remaining > 0) await pause(Math.min(4_000, remaining), undefined, { signal });
     }
     return fallback("The laptop attempt reached its completion deadline.");
   } catch {
     return fallback("The laptop attempt could not be dispatched or observed.");
   } finally {
-    if (Number.isSafeInteger(runId) && runId > 0 && !verified) {
+    if (Number.isSafeInteger(runId) && runId > 0 && !leaveRunning) {
       try {
         await request("POST", "runs/" + runId + "/cancel");
       } catch {

@@ -9,18 +9,22 @@ import type { MatrixEntry, Plan } from "../src/plan.js";
 const sha = "a".repeat(40);
 const context = { sha, event: "pull_request", ref: "refs/pull/1/merge" };
 
+type LaptopAttempt = { runId: number; startedAt: number };
 type Request = (method: string, path: string, body?: unknown, signal?: AbortSignal) => Promise<unknown>;
 const { routeLaptop, repositoryActionsRequest } = await import(new URL("../scripts/route-laptop.mjs", import.meta.url).href) as {
   repositoryActionsRequest(apiUrl: string, repository: string, token: string): Request;
   routeLaptop(options: {
     request: Request;
-    ref: string;
+    ref?: string;
     context: typeof context;
     now: () => number;
     pause: (ms: number) => Promise<void>;
     pickupMs: number;
     completionMs: number;
-  }): Promise<{ outcome: string }>;
+    observationMs?: number;
+    stopAfterPickup?: boolean;
+    attempt?: LaptopAttempt;
+  }): Promise<{ outcome: string; attempt?: LaptopAttempt }>;
 };
 
 function attempt(jobResponses: unknown[][]) {
@@ -89,6 +93,73 @@ test("a longer caller budget allows a browser shard to finish", async () => {
   });
   assert.equal(result.outcome, "passed");
   assert.equal(time, 18 * 60_000);
+});
+
+test("hands off an assigned laptop and accepts its exact proof after hosted checks finish", async () => {
+  const requests: string[] = [];
+  let time = 0;
+  const options = {
+    async request(method: string, path: string) {
+      requests.push(method + " " + path);
+      if (method === "POST") return { workflow_run_id: 42 };
+      return { jobs: time > 0 ? [laptop, proof] : [laptop] };
+    },
+    ref: "feature",
+    context,
+    now: () => time,
+    async pause(ms: number) { time += ms; },
+    pickupMs: 55_000,
+    completionMs: 22 * 60_000,
+  };
+  const start = await routeLaptop({ ...options, stopAfterPickup: true });
+  assert.equal(start.outcome, "assigned");
+  assert.deepEqual(start.attempt, { runId: 42, startedAt: 0 });
+  assert.equal(requests.length, 2);
+  time = 26 * 60_000;
+  const finish = await routeLaptop({ ...options, attempt: start.attempt, observationMs: 12 * 60_000 });
+  assert.equal(finish.outcome, "passed");
+  assert.deepEqual(requests.slice(2), ["GET runs/42/attempts/1/jobs?per_page=100"]);
+});
+
+test("checks an expired laptop attempt once and cancels it if proof is absent", async () => {
+  const calls: string[] = [];
+  const finish = await routeLaptop({
+    async request(method, path) {
+      calls.push(method + " " + path);
+      if (method === "GET") return { jobs: [laptop, { ...proof, name: "pba-pool / verify " + "b".repeat(40) }] };
+    },
+    context,
+    now: () => 26 * 60_000,
+    pause: async () => assert.fail("An expired attempt should be checked once"),
+    pickupMs: 55_000,
+    completionMs: 22 * 60_000,
+    attempt: { runId: 42, startedAt: 0 },
+  });
+  assert.equal(finish.outcome, "fallback");
+  assert.deepEqual(calls, ["GET runs/42/attempts/1/jobs?per_page=100", "POST runs/42/cancel"]);
+});
+
+test("limits a resumed observation and preserves a real test failure", async () => {
+  let time = 3_000;
+  const calls: string[] = [];
+  const workFailure = { ...laptop, steps: [{ name: "Run PBA check", conclusion: "failure" }] };
+  const options = {
+    async request(method: string, path: string) {
+      calls.push(method + " " + path);
+      if (method === "GET") return { jobs: time < 6_000 ? [laptop] : [workFailure] };
+    },
+    context,
+    now: () => time,
+    async pause(ms: number) { time += ms; },
+    pickupMs: 55_000,
+    completionMs: 22 * 60_000,
+    attempt: { runId: 42, startedAt: 0 },
+  };
+  assert.equal((await routeLaptop({ ...options, observationMs: 2_000 })).outcome, "fallback");
+  assert.equal(time, 5_000);
+  assert.equal(calls.at(-1), "POST runs/42/cancel");
+  time = 24 * 60_000;
+  assert.equal((await routeLaptop(options)).outcome, "failed");
 });
 
 test("the reusable request sends the same scoped Actions API request", async (t) => {
