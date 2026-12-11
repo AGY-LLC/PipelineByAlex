@@ -49,7 +49,9 @@ function pythonComponentJob(id: string, comp: Component, config: Config): Job {
   // image. Mirrors the nisatsu ai-service job.
   if (comp.docker) {
     const runner = resolveRunner(comp, config.defaults);
-    const local = usesPbaRunnerPool(runner) ? pbaDockerCommands(comp.docker, comp.dir) : undefined;
+    const local = comp.docker.verify || usesPbaRunnerPool(runner)
+      ? pbaDockerCommands(comp.docker, comp.dir)
+      : undefined;
     const ctx = comp.docker.context ?? comp.dir;
     const steps: Step[] = [checkoutStep()];
     const builds = local?.builds ?? comp.docker.targets.map((target) => ({
@@ -60,7 +62,7 @@ function pythonComponentJob(id: string, comp: Component, config: Config): Job {
     }
     const testTarget = comp.docker.test ?? (comp.docker.targets.includes("test") ? "test" : undefined);
     const test = local?.test ?? (testTarget ? `docker run --rm ${imageTag(comp.dir, testTarget)}` : undefined);
-    if (test) steps.push(runStep("Run tests in image", test));
+    if (test) steps.push(runStep(comp.docker.verify ? "Run BuildKit verification" : "Run tests in image", test));
     return {
       name: `${title(id)} (docker build + tests)`,
       "runs-on": runner,
