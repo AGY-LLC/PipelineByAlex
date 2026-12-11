@@ -128,6 +128,32 @@ The app repo must contain whatever the scripts call — `pnpm test`,
 `pnpm run typecheck`, a `Dockerfile` for docker components, `prisma` scripts for
 migrate targets, etc.
 
+### Choose a runner for a check
+
+Set `runner` on a component or gate to choose where it runs. Other checks
+inherit `defaults.runner`. This example sends the script suites to the shared
+PBA CI pool.
+
+```yaml
+gates:
+  script-suites:
+    type: command
+    setup: node
+    run: pnpm run test:scripts
+    runner: [self-hosted, Linux, X64, pba-ci]
+```
+
+The runner group must grant access to the repository and the workflow that
+defines the job. Use a scoped pilot to measure queue time and test duration.
+GitHub queues jobs until a matching runner is available. Workflows that
+require hosted fallback must route it explicitly. Node checks on the shared
+pool use a runner-local pnpm store and install pnpm in their own job directory.
+Docker tests run the image ID built by that job.
+
+For multiple runner agents on one machine, check host-port usage before
+routing jobs to that pool. Jobs that publish the same port, such as the
+PostgreSQL service on port 5432, need separate hosts or serial execution.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*

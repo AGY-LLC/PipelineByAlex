@@ -11,13 +11,14 @@ import { z } from "zod";
 
 const branchName = z.string().min(1);
 const envMap = z.record(z.string(), z.string());
+const runnerSchema = z.union([z.string(), z.array(z.string())]);
 
 // ---- defaults -------------------------------------------------------------
 
 export const defaultsSchema = z
   .object({
     // Default GitHub-hosted (or self-hosted label array) runner for every job.
-    runner: z.union([z.string(), z.array(z.string())]).default("ubuntu-latest"),
+    runner: runnerSchema.default("ubuntu-latest"),
     // Node major version used by node components / setup-node.
     node: z.union([z.number(), z.string()]).default(22),
     // pnpm version passed to pnpm/action-setup. Omit to let action-setup read
@@ -69,7 +70,7 @@ export const componentSchema = z
     python: z.string().optional(),
     docker: dockerSchema.optional(),
     // Override the global runner for just this component.
-    runner: z.union([z.string(), z.array(z.string())]).optional(),
+    runner: runnerSchema.optional(),
     // Postgres service container for tests that need a DB.
     services: z
       .object({
@@ -91,6 +92,7 @@ export const gateSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("pnpm-audit"),
+      runner: runnerSchema.optional(),
       level: z.enum(["low", "moderate", "high", "critical"]).default("high"),
       dirs: z.array(z.string()).min(1),
     })
@@ -98,6 +100,7 @@ export const gateSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("prisma-drift"),
+      runner: runnerSchema.optional(),
       dir: z.string().min(1),
     })
     .strict(),
@@ -106,6 +109,7 @@ export const gateSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("command"),
+      runner: runnerSchema.optional(),
       name: z.string().optional(),
       dir: z.string().default("."),
       // What toolchain to set up before running. `node` also installs deps.
@@ -264,7 +268,7 @@ export const smokeSuiteSchema = z
   .object({
     // Runner labels. Self-hosted by default — a deployed-app device suite needs
     // a real machine (simulator/emulator), not a GitHub-hosted runner.
-    runner: z.union([z.string(), z.array(z.string())]).default(["self-hosted"]),
+    runner: runnerSchema.default(["self-hosted"]),
     dir: z.string().default("."),
     // Toolchain to set up before the run. `node` also installs deps in `dir`.
     setup: z.enum(["node", "python", "none"]).default("none"),
@@ -317,6 +321,11 @@ export const configSchema = z
 
 export type Config = z.infer<typeof configSchema>;
 export type Defaults = z.infer<typeof defaultsSchema>;
+
+export function usesPbaRunnerPool(runner: Defaults["runner"]): boolean {
+  return Array.isArray(runner) ? runner.includes("pba-ci") : runner === "pba-ci";
+}
+
 export type Component = z.infer<typeof componentSchema>;
 export type Gate = z.infer<typeof gateSchema>;
 export type Target = z.infer<typeof targetSchema>;

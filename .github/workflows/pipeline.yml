@@ -150,18 +150,23 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           persist-credentials: false
+      - name: Use runner-local pnpm store
+        if: ${{ matrix.component.setup == 'node' && matrix.component.local_pnpm_store }}
+        run: printf 'npm_config_store_dir=%s\n' "$RUNNER_TOOL_CACHE/pba-pnpm-store" >> "$GITHUB_ENV"
       - name: Setup pnpm
         if: ${{ matrix.component.setup == 'node' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
         with:
           # From the config's defaults.pnpm; "" → action-setup reads packageManager.
           version: ${{ matrix.component.pnpm }}
+          dest: ${{ matrix.component.local_pnpm_store && format('{0}/setup-pnpm', runner.temp) || '~/setup-pnpm' }}
       - name: Setup Node
         if: ${{ matrix.component.setup == 'node' }}
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: ${{ matrix.component.node }}
-          cache: ${{ matrix.component.cache_path != '' && 'pnpm' || '' }}
+          cache: ${{ !matrix.component.local_pnpm_store && matrix.component.cache_path != '' && 'pnpm' || '' }}
+          package-manager-cache: ${{ !matrix.component.local_pnpm_store }}
           cache-dependency-path: ${{ matrix.component.cache_path }}
       - name: Setup Python
         if: ${{ matrix.component.setup == 'python' }}
@@ -226,18 +231,23 @@ jobs:
           # 0 = full history (merge-base / append-only diffs); 1 = shallow.
           fetch-depth: ${{ matrix.gate.fetch_depth }}
           persist-credentials: false
+      - name: Use runner-local pnpm store
+        if: ${{ matrix.gate.setup == 'node' && matrix.gate.local_pnpm_store }}
+        run: printf 'npm_config_store_dir=%s\n' "$RUNNER_TOOL_CACHE/pba-pnpm-store" >> "$GITHUB_ENV"
       - name: Setup pnpm
         if: ${{ matrix.gate.setup == 'node' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
         with:
           # From the config's defaults.pnpm; "" → action-setup reads packageManager.
           version: ${{ matrix.gate.pnpm }}
+          dest: ${{ matrix.gate.local_pnpm_store && format('{0}/setup-pnpm', runner.temp) || '~/setup-pnpm' }}
       - name: Setup Node
         if: ${{ matrix.gate.setup == 'node' }}
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: ${{ matrix.gate.node }}
-          cache: ${{ matrix.gate.cache_path != '' && 'pnpm' || '' }}
+          cache: ${{ !matrix.gate.local_pnpm_store && matrix.gate.cache_path != '' && 'pnpm' || '' }}
+          package-manager-cache: ${{ !matrix.gate.local_pnpm_store }}
           cache-dependency-path: ${{ matrix.gate.cache_path }}
       - name: Setup Python
         if: ${{ matrix.gate.setup == 'python' }}

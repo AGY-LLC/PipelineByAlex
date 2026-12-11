@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseConfig } from "../src/schema.js";
 import { buildPlan } from "../src/plan.js";
+import { buildCiWorkflow } from "../src/emit/ci.js";
 
 function cfg() {
   const { config } = parseConfig({
@@ -63,6 +64,29 @@ test("docker python component builds + runs the test image", () => {
   const ai = buildPlan(cfg(), "refs/heads/main").components.find((c) => c.id === "ai")!;
   assert.match(ai.script, /docker build --target production/);
   assert.match(ai.script, /docker run --rm ai:test/);
+});
+
+test("Docker checks sharing an agent host run the image built by the current job", () => {
+  const { config } = parseConfig({
+    version: 1,
+    ci: { push: ["main"] },
+    components: {
+      ai: {
+        dir: "ai-service",
+        language: "python",
+        runner: ["self-hosted", "Linux", "X64", "pba-ci"],
+        docker: { targets: ["production"], test: "test" },
+      },
+    },
+  });
+  assert.ok(config);
+  const script = buildPlan(config, "refs/heads/main").components[0]?.script ?? "";
+  assert.ok(script.includes("docker build --target 'test' --iidfile \"$RUNNER_TEMP/pba-test-image\" 'ai-service'"));
+  assert.ok(script.includes("docker run --rm \"$(cat \"$RUNNER_TEMP/pba-test-image\")\""));
+  const job = buildCiWorkflow(config).jobs.ai;
+  assert.ok(job && "steps" in job);
+  assert.match(String(job.steps.find((step) => step.name === "Build test image")?.run), /--iidfile/);
+  assert.match(String(job.steps.find((step) => step.name === "Run tests in image")?.run), /pba-test-image/);
 });
 
 test("gates: audit + prisma-drift, drift needs db", () => {
@@ -143,6 +167,43 @@ function gatesCfg(gates: Record<string, unknown>) {
   });
   return config!;
 }
+
+test("gate runner overrides appear in both the runtime matrix and static workflow", () => {
+  const pool = ["self-hosted", "Linux", "X64", "pba-ci"];
+  const config = gatesCfg({
+    scripts: { type: "command", setup: "node", run: "pnpm run test:scripts", runner: pool },
+    audit: { type: "pnpm-audit", dirs: ["server"], runner: "ubuntu-24.04" },
+    drift: { type: "prisma-drift", dir: "server", runner: pool },
+    default: { type: "command", run: "true" },
+  });
+  const expected = {
+    scripts: pool,
+    audit: "ubuntu-24.04",
+    drift: pool,
+    default: config.defaults.runner,
+  };
+  const plan = buildPlan(config, "refs/heads/main");
+  assert.deepEqual(Object.fromEntries(plan.gates.map(({ id, runner }) => [id, runner])), expected);
+
+  assert.equal(plan.gates.find((gate) => gate.id === "scripts")?.local_pnpm_store, true);
+  assert.equal(plan.gates.find((gate) => gate.id === "audit")?.local_pnpm_store, undefined);
+  const workflow = buildCiWorkflow(config);
+  const scripts = workflow.jobs.scripts;
+  assert.ok(scripts && "steps" in scripts);
+  assert.ok(scripts.steps.some((step) => step.name === "Use runner-local pnpm store"));
+  assert.deepEqual(scripts.steps.find((step) => step.name === "Setup pnpm")?.with, {
+    dest: "${{ runner.temp }}/setup-pnpm",
+  });
+  assert.deepEqual(scripts.steps.find((step) => step.name === "Setup Node")?.with, {
+    "node-version": 22,
+    "package-manager-cache": false,
+  });
+  for (const [id, runner] of Object.entries(expected)) {
+    const job = workflow.jobs[id];
+    assert.ok(job && "runs-on" in job);
+    assert.deepEqual(job["runs-on"], runner);
+  }
+});
 
 test("command gate: full_history → fetch_depth 0; default gates stay shallow", () => {
   const config = gatesCfg({

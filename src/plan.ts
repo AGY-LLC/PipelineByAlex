@@ -1,4 +1,5 @@
-import type { Component, Config, Gate, SmokeSuite, Target } from "./schema.js";
+import { pbaDockerCommands } from "./pba-docker.js";
+import { usesPbaRunnerPool, type Component, type Config, type Gate, type SmokeSuite, type Target } from "./schema.js";
 
 // ---------------------------------------------------------------------------
 // `pba plan` — the runtime interpreter.
@@ -17,6 +18,7 @@ export interface MatrixEntry {
   python: string;
   runner: string | string[];
   cache_path: string;
+  local_pnpm_store?: true;
   needs_db: boolean;
   // Git checkout depth for this job's checkout. 0 = full history (needed for
   // merge-base / append-only diffs); 1 = shallow (the default).
@@ -109,8 +111,12 @@ function nodeComponentScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function pythonDockerScript(comp: Component): string {
+function pythonDockerScript(comp: Component, sharedDaemon: boolean): string {
   const docker = comp.docker!;
+  if (sharedDaemon) {
+    const { builds, test } = pbaDockerCommands(docker, comp.dir);
+    return [SH, ...builds.map(({ run }) => run), ...(test ? [test] : [])].join("\n");
+  }
   const ctx = docker.context ?? comp.dir;
   const img = imageName(comp.dir);
   const lines = [SH];
@@ -150,6 +156,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
       cache_path: `${comp.dir}/pnpm-lock.yaml`,
       needs_db,
       ...common,
+      ...(usesPbaRunnerPool(runner) ? { local_pnpm_store: true as const } : {}),
       script: nodeComponentScript(comp),
     };
   }
@@ -164,7 +171,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
       cache_path: "",
       needs_db,
       ...common,
-      script: pythonDockerScript(comp),
+      script: pythonDockerScript(comp, usesPbaRunnerPool(runner)),
     };
   }
   return {
@@ -183,12 +190,19 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
 // ---- gate scripts ---------------------------------------------------------
 
 function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
-  const runner = config.defaults.runner;
+  const runner = gate.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
   const python = config.defaults.python;
 
   // Defaults shared by the typed gates (audit / drift): shallow, no env.
-  const common = { fetch_depth: 1, environment: "", pnpm: pnpmVersion(config) };
+  const nodeGate = gate.type !== "command" || gate.setup === "node";
+  const localPnpmStore = nodeGate && usesPbaRunnerPool(runner) ? { local_pnpm_store: true as const } : {};
+  const common = {
+    fetch_depth: 1,
+    environment: "",
+    pnpm: pnpmVersion(config),
+    ...localPnpmStore,
+  };
 
   if (gate.type === "pnpm-audit") {
     const blocks = gate.dirs.map((dir) =>
@@ -260,6 +274,7 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
     fetch_depth: gate.full_history ? 0 : 1,
     environment: gate.environment ?? "",
     pnpm: pnpmVersion(config),
+    ...localPnpmStore,
     script: lines.join("\n"),
   };
 }
