@@ -54,7 +54,9 @@ permissions:
 jobs:
   # ── plan: run the interpreter once, emit matrices + deploy script ─────────
   plan:
-    runs-on: ${{ inputs.runner_mode == 'pool-only' && 'ubuntu-slim' || 'ubuntu-26.04' }}
+    # The hosted image has a warm Node toolcache. Installing Node on Slim
+    # can use the entire laptop pickup window before either check is queued.
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
       components: ${{ steps.p.outputs.components }}
@@ -67,7 +69,6 @@ jobs:
       deploy_pnpm: ${{ steps.p.outputs.deploy_pnpm }}
     steps:
       - name: Harden runner
-        if: inputs.runner_mode != 'pool-only'
         uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920 # v2
         with:
           egress-policy: audit
