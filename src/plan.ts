@@ -33,7 +33,7 @@ export interface MatrixEntry {
 // Context about the triggering event, used to decide which gates apply.
 export interface PlanOptions {
   event?: string; // github.event_name: "push" | "pull_request" | ...
-  baseRef?: string; // github.base_ref: the PR's target branch (PRs only)
+  baseRef?: string; // Target branch of the pull request or merge group.
   suite?: string; // run only this smoke suite (empty = all)
   repository?: string;
   nisatsuStagingSentry?: boolean;
@@ -392,7 +392,9 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
       break;
     }
   }
-  if (!matched) return { enabled: false, environment: "", script: "", needs_db: false, pnpm: "" };
+  if (!matched || opts.event === "merge_group") {
+    return { enabled: false, environment: "", script: "", needs_db: false, pnpm: "" };
+  }
 
   let environment = "";
   let needs_db = false;
@@ -438,9 +440,8 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
 // Decide whether a gate runs for the triggering event. Only command gates can
 // be event-scoped (via `on` / `base`); typed gates (audit, drift) always run.
 // With no event context (local run / unit test) every gate is included.
-function gateApplies(gate: Gate, opts: PlanOptions): boolean {
+function gateApplies(gate: Gate, event?: string, baseRef?: string): boolean {
   if (gate.type !== "command") return true;
-  const { event, baseRef } = opts;
   if (!event) return true;
   const prOnly = !!(gate.base && gate.base.length);
   const allowed = prOnly ? ["pull_request"] : (gate.on ?? ["push", "pull_request"]);
@@ -451,11 +452,16 @@ function gateApplies(gate: Gate, opts: PlanOptions): boolean {
 }
 
 export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): Plan {
+  const baseRef = opts.baseRef?.replace(/^refs\/heads\//, "");
+  if (opts.event === "merge_group" && !baseRef) {
+    throw new Error("A merge group requires a target branch.");
+  }
+  const gateEvent = opts.event === "merge_group" ? "pull_request" : opts.event;
   const components = Object.entries(config.components).map(([id, comp]) =>
     componentEntry(id, comp, config),
   );
   const gates = Object.entries(config.gates)
-    .filter(([, gate]) => gateApplies(gate, opts))
+    .filter(([, gate]) => gateApplies(gate, gateEvent, baseRef))
     .map(([id, gate]) => gateEntry(id, gate, config));
   const smoke = Object.entries(config.smoke)
     .filter(([id]) => !opts.suite || id === opts.suite)

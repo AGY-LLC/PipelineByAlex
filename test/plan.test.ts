@@ -177,6 +177,36 @@ test("command gate: on/base filtering by event", () => {
   assert.deepEqual(prStaging.sort(), ["append-only", "preflight"]);
 });
 
+test("a merge group runs the same gates as a pull request into its target", () => {
+  const config = gatesCfg({
+    default: { type: "command", run: "true" },
+    "pr-only": { type: "command", on: ["pull_request"], run: "true" },
+    "push-only": { type: "command", on: ["push"], run: "true" },
+    "staging-only": { type: "command", base: ["staging"], run: "true" },
+    "main-only": { type: "command", base: ["main"], run: "true" },
+  });
+  const pr = buildPlan(config, "refs/pull/1/merge", {
+    event: "pull_request",
+    baseRef: "staging",
+  });
+  const queued = buildPlan(config, "refs/heads/gh-readonly-queue/staging/pr-1", {
+    event: "merge_group",
+    baseRef: "refs/heads/staging",
+  });
+  assert.deepEqual(queued.components, pr.components);
+  assert.deepEqual(queued.gates.map((gate) => gate.id).sort(), ["default", "pr-only", "staging-only"]);
+  assert.deepEqual(queued.gates, pr.gates);
+  assert.throws(() => buildPlan(config, "refs/heads/gh-readonly-queue/staging/pr-1", {
+    event: "merge_group",
+  }), /requires a target branch/);
+});
+
+test("a merge group cannot deploy even when its ref matches a deploy branch", () => {
+  const plan = buildPlan(cfg(), "refs/heads/main", { event: "merge_group", baseRef: "main" });
+  assert.equal(plan.deploy.enabled, false);
+  assert.equal(plan.deploy.script, "");
+});
+
 test("command gate: environment binds + multi-dir installs", () => {
   const config = gatesCfg({
     preflight: { type: "command", base: ["staging"], environment: "staging", setup: "node", run: "sh scripts/preflight.sh" },
