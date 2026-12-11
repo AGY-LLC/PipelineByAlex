@@ -11,6 +11,10 @@ on:
         description: Branch containing the trusted laptop dispatch entry in ci.yml.
         type: string
         required: true
+      shared_checkout_gates:
+        description: JSON list of command gates that share a hosted checkout.
+        type: string
+        default: '[]'
 
 jobs:
   hosted:
@@ -20,6 +24,7 @@ jobs:
     with:
       pba_ref: ${{ inputs.pba_ref }}
       runner_mode: without-pool
+      shared_checkout_gates: ${{ inputs.shared_checkout_gates }}
 
   route:
     # Fork code stays on GitHub-hosted infrastructure.
@@ -62,6 +67,7 @@ jobs:
     with:
       pba_ref: ${{ inputs.pba_ref }}
       runner_mode: pool-on-hosted
+      shared_checkout_gates: ${{ inputs.shared_checkout_gates }}
 
   verify:
     if: ${{ !cancelled() }}

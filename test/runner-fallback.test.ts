@@ -276,6 +276,14 @@ test("managed laptop lists preserve configured hosted runners and deployment CI"
   }
 });
 
+test("managed CI preserves the hosted checkout grouping on a fallback", () => {
+  const workflow = parse(readFileSync(".github/workflows/ci-with-runner-fallback.yml", "utf8"));
+  assert.equal(workflow.on.workflow_call.inputs.shared_checkout_gates.default, "[]");
+  for (const job of ["hosted", "fallback"]) {
+    assert.equal(workflow.jobs[job].with.shared_checkout_gates, "${{ inputs.shared_checkout_gates }}");
+  }
+});
+
 test("aggregate verification requires hosted checks and either laptop proof or hosted fallback", () => {
   const workflow = parse(readFileSync(".github/workflows/ci-with-runner-fallback.yml", "utf8"));
   const check = (HOSTED: string, ROUTE: string, OUTCOME: string, FALLBACK: string) =>

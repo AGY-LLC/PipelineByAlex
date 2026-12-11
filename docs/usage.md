@@ -256,6 +256,9 @@ It cancels unavailable attempts and runs the selected checks on GitHub.
 A failed check command on the laptop fails CI. The wrapper performs
 verification, and the caller can gate deployment on its aggregate result.
 
+Pass `shared_checkout_gates` to apply the same grouping to hosted checks
+and to jobs that fall back to GitHub. Laptop checks run individually.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*
