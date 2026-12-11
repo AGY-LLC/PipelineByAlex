@@ -268,6 +268,29 @@ test("a merge group cannot deploy even when its ref matches a deploy branch", ()
   assert.equal(plan.deploy.script, "");
 });
 
+test("a lockfile-only command gate can skip the package store cache", () => {
+  const { config, issues } = parseConfig({
+    version: 1,
+    ci: {},
+    gates: {
+      lockfile: { type: "command", setup: "node", install: false, cache: false, run: "node audit.mjs" },
+      test: { type: "command", setup: "node", run: "pnpm test" },
+    },
+  });
+  assert.ok(config);
+  assert.deepEqual(issues, []);
+  const plan = buildPlan(config, "refs/heads/staging");
+  assert.equal(plan.gates[0]?.cache_path, "");
+  assert.doesNotMatch(plan.gates[0]!.script, /pnpm install/);
+  assert.match(plan.gates[0]!.script, /node audit.mjs/);
+  assert.equal(plan.gates[1]?.cache_path, "./pnpm-lock.yaml");
+
+  const job = buildCiWorkflow(config).jobs.lockfile!;
+  assert.ok("steps" in job);
+  const setupNode = job.steps.find(({ name }) => name === "Setup Node");
+  assert.deepEqual(setupNode?.with, { "node-version": config.defaults.node });
+});
+
 test("command gate: environment binds + multi-dir installs", () => {
   const config = gatesCfg({
     preflight: { type: "command", base: ["staging"], environment: "staging", setup: "node", run: "sh scripts/preflight.sh" },

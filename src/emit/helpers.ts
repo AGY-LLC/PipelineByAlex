@@ -70,7 +70,7 @@ export function checkoutStep(opts?: { fetchDepth?: number }): Step {
 }
 
 /** pnpm/action-setup + setup-node with pnpm cache scoped to a workspace. */
-export function setupNodeSteps(dir: string, defaults: Defaults, runner?: Defaults["runner"]): Step[] {
+export function setupNodeSteps(dir: string, defaults: Defaults, runner?: Defaults["runner"], cache = true): Step[] {
   const localStore = runner !== undefined && usesPbaRunnerPool(runner);
   const pnpmSetup: Step = { name: "Setup pnpm", uses: SETUP_PNPM };
   // Only pass `version` when pinned; otherwise action-setup reads
@@ -89,9 +89,8 @@ export function setupNodeSteps(dir: string, defaults: Defaults, runner?: Default
       uses: SETUP_NODE,
       with: {
         "node-version": defaults.node,
-        ...(localStore
-          ? { "package-manager-cache": false }
-          : { cache: "pnpm", "cache-dependency-path": `${dir}/pnpm-lock.yaml` }),
+        ...(localStore ? { "package-manager-cache": false } : {}),
+        ...(!localStore && cache ? { cache: "pnpm", "cache-dependency-path": `${dir}/pnpm-lock.yaml` } : {}),
       },
     },
   ];

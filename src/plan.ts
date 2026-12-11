@@ -271,7 +271,7 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
     node,
     python,
     runner,
-    cache_path: gate.setup === "node" ? `${gate.dir}/pnpm-lock.yaml` : "",
+    cache_path: gate.setup === "node" && gate.cache !== false ? `${gate.dir}/pnpm-lock.yaml` : "",
     needs_db: false,
     fetch_depth: gate.full_history ? 0 : 1,
     environment: gate.environment ?? "",

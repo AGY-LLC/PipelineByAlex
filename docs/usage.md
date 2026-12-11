@@ -205,6 +205,9 @@ Unavailable evidence triggers full CI. The staging run still records its own
 `ci / verify` before the existing deployment job. Pull requests, merge
 groups, and main pushes run all their configured checks.
 
+A command gate that reads lockfiles can use `setup: node`, `install: false`,
+and `cache: false` to set up Node and pnpm without restoring a package store.
+
 ### Automatic GitHub-hosted fallback
 
 CI-only callers can use `.github/workflows/ci-with-runner-fallback.yml`.

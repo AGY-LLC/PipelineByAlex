@@ -274,7 +274,7 @@ jobs:
         with:
           node-version: ${{ matrix.gate.node }}
           cache: ${{ !matrix.gate.local_pnpm_store && matrix.gate.cache_path != '' && 'pnpm' || '' }}
-          package-manager-cache: ${{ !matrix.gate.local_pnpm_store }}
+          package-manager-cache: ${{ !matrix.gate.local_pnpm_store && matrix.gate.cache_path != '' }}
           cache-dependency-path: ${{ matrix.gate.cache_path }}
       - name: Setup Python
         if: ${{ matrix.gate.setup == 'python' }}

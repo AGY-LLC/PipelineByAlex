@@ -117,7 +117,7 @@ function gateJob(id: string, gate: Gate, config: Config): Job {
   if (gate.type === "command") {
     const steps: Step[] = [checkoutStep(gate.full_history ? { fetchDepth: 0 } : undefined)];
     if (gate.setup === "node") {
-      steps.push(...setupNodeSteps(gate.dir, config.defaults, runner));
+      steps.push(...setupNodeSteps(gate.dir, config.defaults, runner, gate.cache));
       // Explicit `installs` list (multi-workspace) wins over single gate.dir.
       const dirs = gate.installs ?? (gate.install ? [gate.dir] : []);
       for (const dir of dirs) {
