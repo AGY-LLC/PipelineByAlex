@@ -4,6 +4,7 @@ import { hasErrors, type ValidationIssue } from "./schema.js";
 import { generateFiles, loadConfig } from "./generate.js";
 import { buildPlan } from "./plan.js";
 import { shareGateCheckout } from "./shared-checkout.js";
+import { ciContext, selectRunnerJobs } from "./runner-mode.js";
 
 // ---------------------------------------------------------------------------
 // pba CLI
@@ -121,20 +122,23 @@ function encodeScripts<T extends { script: string }>(entries: T[]): Array<Omit<T
 
 function cmdPlan(args: Args): void {
   const config = load(args.config);
-  const plan = buildPlan(config, args.ref, {
-    event: args.event || undefined,
-    baseRef: args.baseRef || undefined,
+  const mode = process.env.PBA_RUNNER_MODE || "as-configured";
+  const context = ciContext(mode, process.env);
+  const plan = buildPlan(config, context?.ref ?? args.ref, {
+    event: context?.event ?? (args.event || undefined),
+    baseRef: context?.base_ref ?? (args.baseRef || undefined),
     suite: args.suite || undefined,
     repository: process.env.GITHUB_REPOSITORY,
     nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
-    verifiedMergeGroupRun: process.env.PBA_VERIFIED_MERGE_GROUP_RUN,
+    verifiedMergeGroupRun: mode === "as-configured" ? process.env.PBA_VERIFIED_MERGE_GROUP_RUN : undefined,
   });
-  const gates = shareGateCheckout(config, plan.gates, process.env.PBA_SHARED_CHECKOUT_GATES);
+  const selection = selectRunnerJobs(plan, mode, config.defaults.runner);
+  const gates = shareGateCheckout(config, selection.gates, process.env.PBA_SHARED_CHECKOUT_GATES);
   writeOutputs({
-    components: JSON.stringify(encodeScripts(plan.components)),
+    components: JSON.stringify(encodeScripts(selection.components)),
     gates: JSON.stringify(encodeScripts(gates)),
     smoke: JSON.stringify(encodeScripts(plan.smoke)),
-    deploy_enabled: String(plan.deploy.enabled),
+    deploy_enabled: String(mode === "as-configured" && plan.deploy.enabled),
     deploy_environment: plan.deploy.environment,
     deploy_script: plan.deploy.script,
     deploy_after_sentry_build: plan.deploy.afterSentryBuild ?? "",

@@ -205,6 +205,35 @@ Unavailable evidence triggers full CI. The staging run still records its own
 `ci / verify` before the existing deployment job. Pull requests, merge
 groups, and main pushes run all their configured checks.
 
+### Automatic GitHub-hosted fallback
+
+CI-only callers can use `.github/workflows/ci-with-runner-fallback.yml`.
+Keep the caller job ID `ci` so the aggregate check stays `ci / verify`.
+Set the caller's CI job permissions to `actions: write` and `contents: read`.
+The routing job needs the write permission to dispatch and cancel its own
+attempt. The test workflows run with read access.
+
+Add a `workflow_dispatch` string input named `pba_laptop_context` to
+the repository's `.github/workflows/ci.yml`. On a bot dispatch, call
+`pipeline.yml` as a job named `pba-pool` with `runner_mode: pool-only`
+and the dispatch input as `dispatched_context`. Pin the two workflows
+and their `pba_ref` inputs to the same commit. Keep ordinary checks and
+deploy jobs on their normal events, and put the attempt in its own
+concurrency group.
+
+Set `dispatch_ref` to a branch with that entry point. The attempt checks
+out the original CI commit, including a synthetic PR merge commit. Only
+portable checks explicitly labeled `pba-ci` enter the laptop pool.
+Use a GitHub-hosted Ubuntu default runner for the fallback. Choose checks
+with no GitHub Environment, database service, or dependency on the event
+payload. Fork PRs use GitHub-hosted checks.
+
+The workflow starts ordinary hosted checks while waiting for the laptop.
+It cancels unavailable attempts and runs those checks on the configured
+hosted default. A failed check command on the laptop fails CI. The wrapper
+performs verification only, so keep deployment in the caller and depend on
+its aggregate success.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*
