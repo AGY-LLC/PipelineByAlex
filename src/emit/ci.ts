@@ -97,6 +97,7 @@ function attachPostgres(job: Job, comp: Component): void {
 }
 
 function gateJob(id: string, gate: Gate, config: Config): Job {
+  const runner = gate.runner ?? config.defaults.runner;
   if (gate.type === "pnpm-audit") {
     const steps: Step[] = [checkoutStep(), ...setupNodeSteps(gate.dirs[0]!, config.defaults)];
     for (const dir of gate.dirs) {
@@ -110,7 +111,7 @@ function gateJob(id: string, gate: Gate, config: Config): Job {
     }
     return {
       name: `Dependency audit (${gate.level}+)`,
-      "runs-on": config.defaults.runner,
+      "runs-on": runner,
       steps,
     };
   }
@@ -137,7 +138,7 @@ function gateJob(id: string, gate: Gate, config: Config): Job {
     steps.push(runStep(gate.name ?? id, gate.run, { dir: gate.dir === "." ? undefined : gate.dir }));
     const job: Job = {
       name: gate.name ?? id,
-      "runs-on": config.defaults.runner,
+      "runs-on": runner,
       steps,
     };
     const cond = commandGateCondition(gate);
@@ -160,7 +161,7 @@ function gateJob(id: string, gate: Gate, config: Config): Job {
   // prisma-drift: shadow postgres + drift-check script.
   return {
     name: "Prisma (schema drift check)",
-    "runs-on": config.defaults.runner,
+    "runs-on": runner,
     services: { shadow: postgresService("postgres:16", "shadow") },
     steps: [
       checkoutStep(),

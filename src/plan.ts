@@ -183,7 +183,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
 // ---- gate scripts ---------------------------------------------------------
 
 function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
-  const runner = config.defaults.runner;
+  const runner = gate.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
   const python = config.defaults.python;
 

@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseConfig } from "../src/schema.js";
 import { buildPlan } from "../src/plan.js";
+import { buildCiWorkflow } from "../src/emit/ci.js";
 
 function cfg() {
   const { config } = parseConfig({
@@ -143,6 +144,31 @@ function gatesCfg(gates: Record<string, unknown>) {
   });
   return config!;
 }
+
+test("gate runner overrides appear in both the runtime matrix and static workflow", () => {
+  const pool = ["self-hosted", "Linux", "X64", "pba-ci"];
+  const config = gatesCfg({
+    scripts: { type: "command", run: "pnpm run test:scripts", runner: pool },
+    audit: { type: "pnpm-audit", dirs: ["server"], runner: "ubuntu-24.04" },
+    drift: { type: "prisma-drift", dir: "server", runner: pool },
+    default: { type: "command", run: "true" },
+  });
+  const expected = {
+    scripts: pool,
+    audit: "ubuntu-24.04",
+    drift: pool,
+    default: config.defaults.runner,
+  };
+  const plan = buildPlan(config, "refs/heads/main");
+  assert.deepEqual(Object.fromEntries(plan.gates.map(({ id, runner }) => [id, runner])), expected);
+
+  const workflow = buildCiWorkflow(config);
+  for (const [id, runner] of Object.entries(expected)) {
+    const job = workflow.jobs[id];
+    assert.ok(job && "runs-on" in job);
+    assert.deepEqual(job["runs-on"], runner);
+  }
+});
 
 test("command gate: full_history → fetch_depth 0; default gates stay shallow", () => {
   const config = gatesCfg({
