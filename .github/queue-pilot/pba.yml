@@ -1,0 +1,25 @@
+version: 1
+name: merge-queue-pilot
+components: {}
+ci:
+  push: []
+  pull_request: [codex/merge-queue-sandbox-20261210]
+gates:
+  candidate:
+    type: command
+    base: [codex/merge-queue-sandbox-20261210]
+    setup: none
+    install: false
+    full_history: true
+    run: |
+      test "$BASE_REF" = "codex/merge-queue-sandbox-20261210"
+      test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+        git merge-base --is-ancestor "$MERGE_GROUP_BASE_SHA" HEAD
+        printf 'Queue candidate %s has base %s\n' "$GITHUB_SHA" "$MERGE_GROUP_BASE_SHA"
+        if [ -f .github/queue-pilot/second.txt ]; then
+          test -f .github/queue-pilot/first.txt
+          printf 'The second candidate includes both queued changes.\n'
+        fi
+        test ! -f .github/queue-pilot/reject.txt
+      fi
