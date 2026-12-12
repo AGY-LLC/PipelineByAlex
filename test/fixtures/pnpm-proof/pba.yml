@@ -13,3 +13,7 @@ gates:
     installs: [test/fixtures/pnpm-proof/server, test/fixtures/pnpm-proof/client]
     run: |
       node -e 'const assert = require("node:assert/strict"); assert.equal(require("./test/fixtures/pnpm-proof/server/node_modules/is-number")(42), true); assert.equal(require("./test/fixtures/pnpm-proof/client/node_modules/is-odd")(3), true); console.log("Both installed workspace dependencies are usable");'
+
+ci:
+  push: [codex/pba-multi-lockfile-cache-proof-20261212]
+  pull_request: []
