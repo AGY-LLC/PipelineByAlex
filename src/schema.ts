@@ -247,6 +247,8 @@ export const deployBranchSchema = z
     needs_ci: z.array(z.string()).default([]),
     // Ordered target names. Order IS the needs chain: order[i] needs order[i-1].
     order: z.array(z.string()).min(1),
+    // Reusable deploy jobs can prepare Prisma and Vercel dependencies during the leading Fly target.
+    prepare_dependencies: z.boolean().optional(),
     // Optional health probe step after the whole chain finishes.
     verify: z.string().optional(),
   })
