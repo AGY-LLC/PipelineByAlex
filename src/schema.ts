@@ -169,6 +169,7 @@ export const ciSchema = z
     laptop_pool: ciJobSelectionSchema.extend({
       runner_labels: z.record(z.string(), z.string().min(1)).optional(),
       shared_checkout_gates: z.array(z.string()).min(2).optional(),
+      shared_checkout_with_component: z.record(z.string(), z.array(z.string()).min(1)).optional(),
     }).optional(),
   })
   .strict();
@@ -442,6 +443,25 @@ export function parseConfig(raw: unknown): ParseResult {
         message: `"${id}" must be selected as a gate in the laptop pool`,
         severity: "error",
       });
+    }
+  }
+
+  const sharedLaptopGates = new Set(laptopPool?.shared_checkout_gates);
+  for (const [componentId, gates] of Object.entries(laptopPool?.shared_checkout_with_component ?? {})) {
+    const path = `ci.laptop_pool.shared_checkout_with_component.${componentId}`;
+    const component = Object.hasOwn(config.components, componentId) ? config.components[componentId] : undefined;
+    if (!laptopPool?.components.includes(componentId) || component?.language !== "node" || component.services?.postgres) {
+      issues.push({ path, message: "Select a Node component in the laptop pool without a database service", severity: "error" });
+    }
+    for (const id of gates) {
+      const gate = Object.hasOwn(config.gates, id) ? config.gates[id] : undefined;
+      if (!laptopPool?.gates.includes(id) || gate?.type !== "command" || gate.setup !== "node" || gate.environment) {
+        issues.push({ path, message: `"${id}" must be a Node command gate selected in the laptop pool without an environment`, severity: "error" });
+      }
+      if (sharedLaptopGates.has(id)) {
+        issues.push({ path, message: `"${id}" already shares a checkout`, severity: "error" });
+      }
+      sharedLaptopGates.add(id);
     }
   }
 
