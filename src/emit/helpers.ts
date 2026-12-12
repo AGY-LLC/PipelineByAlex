@@ -69,6 +69,9 @@ export function checkoutStep(opts?: { fetchDepth?: number }): Step {
   return step;
 }
 
+const LOCAL_PNPM_STORE = String.raw`pba_store="$RUNNER_TOOL_CACHE/pba-pnpm-store"
+printf '%s=%s\n' npm_config_store_dir "$pba_store" pnpm_config_store_dir "$pba_store" >> "$GITHUB_ENV"`;
+
 /** pnpm/action-setup + setup-node with pnpm cache scoped to a workspace. */
 export function setupNodeSteps(dir: string, defaults: Defaults, runner?: Defaults["runner"], cache = true): Step[] {
   const localStore = runner !== undefined && usesPbaRunnerPool(runner);
@@ -82,7 +85,7 @@ export function setupNodeSteps(dir: string, defaults: Defaults, runner?: Default
   if (Object.keys(pnpmInputs).length > 0) pnpmSetup.with = pnpmInputs;
 
   return [
-    ...(localStore ? [runStep("Use runner-local pnpm store", "printf 'npm_config_store_dir=%s\\n' \"$RUNNER_TOOL_CACHE/pba-pnpm-store\" >> \"$GITHUB_ENV\"")] : []),
+    ...(localStore ? [runStep("Use runner-local pnpm store", LOCAL_PNPM_STORE)] : []),
     pnpmSetup,
     {
       name: "Setup Node",
