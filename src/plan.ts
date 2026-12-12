@@ -37,6 +37,8 @@ export interface PlanOptions {
   suite?: string; // run only this smoke suite (empty = all)
   repository?: string;
   nisatsuStagingSentry?: boolean;
+  headRef?: string;
+  verifiedStagingRun?: string;
 }
 
 export interface DeployPlan {
@@ -467,5 +469,18 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     .filter(([id]) => !opts.suite || id === opts.suite)
     .map(([id, suite]) => smokeEntry(id, suite, config));
   const deploy = buildDeployPlan(config, ref, opts);
-  return { components, gates, smoke, deploy };
+  const full = { components, gates, smoke, deploy };
+  const promotion = (opts.event === "push" && ref === "refs/heads/main") ||
+    (opts.event === "pull_request" && baseRef === "main" && opts.headRef === "staging" &&
+      /^refs\/pull\/[1-9][0-9]*\/merge$/.test(ref));
+  const reuse = config.ci.reuse_staging;
+  if (!promotion || !reuse || !/^[1-9][0-9]*$/.test(opts.verifiedStagingRun ?? "")) return full;
+
+  return {
+    ...full,
+    components: components.filter(({ id }) => !reuse.components.includes(id)),
+    gates: gates.filter(({ id, environment }) =>
+      environment !== "" || !reuse.gates.includes(id) || !gateApplies(config.gates[id]!, "push"),
+    ),
+  };
 }

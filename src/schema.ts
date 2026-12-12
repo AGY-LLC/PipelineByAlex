@@ -144,6 +144,11 @@ export const ciSchema = z
     tags: z.array(z.string()).default([]),
     // Cancel superseded in-flight runs on the same ref.
     cancelInProgress: z.boolean().default(true),
+    // Deterministic checks that can use the same tree after a verified staging deploy.
+    reuse_staging: z.object({
+      components: z.array(z.string()).default([]),
+      gates: z.array(z.string()).default([]),
+    }).strict().optional(),
   })
   .strict();
 
@@ -376,6 +381,18 @@ export function parseConfig(raw: unknown): ParseResult {
   const gateIds = new Set(Object.keys(config.gates));
   const targetIds = new Set(Object.keys(config.targets));
   const ciJobIds = new Set([...componentIds, ...gateIds]);
+
+  for (const [kind, ids] of [["components", componentIds], ["gates", gateIds]] as const) {
+    for (const id of config.ci.reuse_staging?.[kind] ?? []) {
+      if (!ids.has(id)) {
+        issues.push({
+          path: "ci.reuse_staging." + kind,
+          message: 'Unknown check "' + id + '"',
+          severity: "error",
+        });
+      }
+    }
+  }
 
   // Deploy chains: every needs_ci must be a real CI job; every order entry a
   // real target; vercel git-integration in an order is a no-op gate (warn).

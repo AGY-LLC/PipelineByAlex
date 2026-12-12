@@ -17,6 +17,10 @@ on:
         description: Path to the declarative config in the caller repo.
         type: string
         default: pba.yml
+      verified_staging_evidence:
+        description: Read-only evidence from the verify-staging-promotion action.
+        type: string
+        default: ''
       nisatsu_staging_sentry:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
@@ -51,6 +55,7 @@ jobs:
     outputs:
       components: ${{ steps.p.outputs.components }}
       gates: ${{ steps.p.outputs.gates }}
+      staging_config_hash: ${{ steps.p.outputs.staging_config_hash }}
       deploy_enabled: ${{ steps.p.outputs.deploy_enabled }}
       deploy_environment: ${{ steps.p.outputs.deploy_environment }}
       deploy_script: ${{ steps.p.outputs.deploy_script }}
@@ -103,6 +108,7 @@ jobs:
         id: p
         env:
           PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
+          PBA_VERIFIED_STAGING_EVIDENCE: ${{ inputs.verified_staging_evidence }}
           BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
         shell: bash
@@ -288,6 +294,14 @@ jobs:
           }
           require_result test "$TEST_RESULT" "$COMPONENTS_PLANNED"
           require_result gates "$GATES_RESULT" "$GATES_PLANNED"
+      - name: Record verified staging configuration
+        if: ${{ needs.plan.outputs.staging_config_hash != '' }}
+        env:
+          CONFIG_HASH: ${{ needs.plan.outputs.staging_config_hash }}
+        shell: bash
+        run: |
+          [[ "$CONFIG_HASH" =~ ^[0-9a-f]{64}$ ]]
+          printf '::notice title=PBA staging CI configuration::%s\n' "$CONFIG_HASH"
 
   # ── deploy: ordered chain for the ref, gated on aggregate verify ─────────
   deploy:
