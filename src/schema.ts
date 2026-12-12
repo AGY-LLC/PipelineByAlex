@@ -144,6 +144,12 @@ export const ciSchema = z
     tags: z.array(z.string()).default([]),
     // Cancel superseded in-flight runs on the same ref.
     cancelInProgress: z.boolean().default(true),
+    // Checks that depend only on the revision and can use a successful
+    // staging merge-group run as evidence.
+    reuse_merge_group: z.object({
+      components: z.array(z.string()).default([]),
+      gates: z.array(z.string()).default([]),
+    }).strict().optional(),
   })
   .strict();
 
@@ -376,6 +382,17 @@ export function parseConfig(raw: unknown): ParseResult {
   const gateIds = new Set(Object.keys(config.gates));
   const targetIds = new Set(Object.keys(config.targets));
   const ciJobIds = new Set([...componentIds, ...gateIds]);
+  for (const [kind, defined] of [["components", componentIds], ["gates", gateIds]] as const) {
+    for (const id of config.ci.reuse_merge_group?.[kind] ?? []) {
+      if (!defined.has(id)) {
+        issues.push({
+          path: `ci.reuse_merge_group.${kind}`,
+          message: `"${id}" is not a defined entry in ${kind}`,
+          severity: "error",
+        });
+      }
+    }
+  }
 
   // Deploy chains: every needs_ci must be a real CI job; every order entry a
   // real target; vercel git-integration in an order is a no-op gate (warn).
