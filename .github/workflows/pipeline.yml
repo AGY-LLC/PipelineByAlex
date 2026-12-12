@@ -30,9 +30,9 @@ on:
         type: string
         default: ''
     outputs:
-      pr_receipt:
-        description: Digest of this PR's tested source and base for attestation after CI passes.
-        value: ${{ jobs.plan.outputs.pr_receipt }}
+      can_attest_pr:
+        description: The PR targets a branch with components eligible for reuse.
+        value: ${{ jobs.plan.outputs.can_attest_pr }}
     secrets:
       PBA_READ_TOKEN:
         description: Optional token for a private PipelineByAlex repository.
@@ -61,7 +61,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
-      pr_receipt: ${{ steps.pr_receipt.outputs.digest }}
+      can_attest_pr: ${{ steps.p.outputs.can_attest_pr }}
       components: ${{ steps.p.outputs.components }}
       gates: ${{ steps.p.outputs.gates }}
       deploy_enabled: ${{ steps.p.outputs.deploy_enabled }}
@@ -141,15 +141,6 @@ jobs:
             --ref "$GITHUB_REF" \
             --event "$GITHUB_EVENT_NAME" \
             --base-ref "$BASE_REF"
-
-      - name: Compute the attestation subject for this PR
-        if: inputs.use_workflow_pin && steps.p.outputs.can_attest_pr == 'true'
-        id: pr_receipt
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: node .pba-tool/.github/scripts/pr-ci-evidence.mjs
 
   # ── test: one job per component, fanned out from the plan ────────────────
   test:
