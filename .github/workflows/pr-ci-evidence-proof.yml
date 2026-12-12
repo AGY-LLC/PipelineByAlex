@@ -17,7 +17,7 @@ jobs:
       contents: read
       attestations: write
       id-token: write
-    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml@c997fc8bcc6471f23a68e2cae4ee8227db9fdc54
+    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml@66f54b7a62adf33a884dd8b90bca187f16c6e33c
 
   evidence-proof:
     name: CI evidence proof
@@ -36,11 +36,16 @@ jobs:
         if: github.event_name == 'pull_request'
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        if: github.event_name == 'pull_request'
+      - name: Install the locked evidence fixture tooling
+        if: github.event_name == 'pull_request'
+        run: pnpm install --frozen-lockfile
       - name: Verify a real signed PR result and reject altered evidence
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          PBA_WORKFLOW_SHA: c997fc8bcc6471f23a68e2cae4ee8227db9fdc54
+          PBA_WORKFLOW_SHA: 66f54b7a62adf33a884dd8b90bca187f16c6e33c
         run: |
           node --input-type=module <<'JS'
           import assert from "node:assert/strict";
@@ -79,7 +84,24 @@ jobs:
             return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
           };
           assert.deepEqual(prepareEvidence(env, event, checkWithUnrelatedSigner), {});
-          console.log("Accepted the genuine PR receipt and rejected a changed base, tree, and signer.");
+          const plan = (evidence) => {
+            const output = execFileSync("node", [
+              "bin/pba.mjs", "plan", "--ref", queueRef, "--event", "merge_group", "--base-ref", event.merge_group.base_ref,
+            ], { encoding: "utf8", env: {
+              ...process.env, GITHUB_OUTPUT: "", PBA_CHECKOUT_TREE: tree, PBA_VERIFIED_PR_TREE: evidence,
+            }});
+            const read = (name) => JSON.parse(output.split("\n").find(line => line.startsWith(name + "=")).slice(name.length + 1));
+            return { components: read("components"), gates: read("gates"), deploy: read("deploy_enabled") };
+          };
+          const full = plan("");
+          const reused = plan(found.verified_tree);
+          assert.deepEqual(full.components.map(job => job.id), ["tool"]);
+          assert.deepEqual(reused.components, []);
+          assert.deepEqual(reused.gates, full.gates);
+          assert.ok(reused.gates.some(job => job.id === "drift"));
+          assert.equal(reused.deploy, false);
+          assert.deepEqual(plan(pr.base.sha), full);
+          console.log("Verified real signing and the matching queue plan. Changed base, tree, signer, and evidence ran the full plan.");
           JS
       - name: Verify the actual merge-queue component and gate outcomes
         if: github.event_name == 'merge_group'
