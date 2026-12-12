@@ -506,3 +506,61 @@ test("merge-group evidence cannot affect pull requests, the queue or a main push
     assert.deepEqual(buildPlan(config, ref, { ...context, verifiedMergeGroupRun: "12345" }), buildPlan(config, ref, context));
   }
 });
+
+test("PR reuse keeps history and staging deploy checks while reusing selected CI on the matching queue tree", () => {
+  const config = stagingSentryConfig();
+  config.gates.jest = {
+    type: "command", name: "Jest", setup: "node", dir: "server",
+    install: true, full_history: false, run: "pnpm run test:unit",
+  };
+  config.gates.history = { ...config.gates.jest, full_history: true };
+  config.ci.reuse_pull_request = { base: "staging", components: ["server"], gates: ["jest"] };
+  config.ci.reuse_merge_group = { components: ["server"], gates: ["jest"] };
+
+  const tree = "a".repeat(40);
+  const ref = "refs/heads/gh-readonly-queue/staging/pr-12-" + "b".repeat(40);
+  const queue = { event: "merge_group", baseRef: "refs/heads/staging", checkoutTree: tree };
+  const full = buildPlan(config, ref, queue);
+  const reused = buildPlan(config, ref, { ...queue, verifiedPullRequestTree: tree });
+  assert.deepEqual(full.components.map(({ id }) => id), ["server", "ai"]);
+  assert.deepEqual(reused.components.map(({ id }) => id), ["ai"]);
+  assert.deepEqual(reused.gates, full.gates.filter(({ id }) => id !== "jest"));
+  assert.ok(reused.gates.some(({ id }) => id === "history"));
+  assert.deepEqual(reused.smoke, full.smoke);
+  assert.deepEqual(reused.deploy, full.deploy);
+  assert.equal(reused.deploy.enabled, false);
+
+  for (const absent of [undefined, "", "b".repeat(40), "0".repeat(40)]) {
+    assert.deepEqual(buildPlan(config, ref, { ...queue, verifiedPullRequestTree: absent }), full);
+  }
+  const otherBase = { ...queue, baseRef: "refs/heads/main" };
+  assert.deepEqual(buildPlan(config, ref, { ...otherBase, verifiedPullRequestTree: tree }),
+                   buildPlan(config, ref, otherBase));
+
+  const pr = buildPlan(config, "refs/pull/12/merge", { ...queue, event: "pull_request", verifiedPullRequestTree: tree });
+  assert.equal(pr.canAttestPullRequest, true);
+  assert.deepEqual(pr.components, full.components);
+  assert.deepEqual(pr.gates, full.gates);
+
+  const push = buildPlan(config, "refs/heads/staging", { event: "push", verifiedMergeGroupRun: "12345" });
+  assert.equal(push.canAttestPullRequest, undefined);
+  assert.ok(push.gates.some(({ id }) => id === "history"));
+  assert.deepEqual(push.deploy, buildPlan(config, "refs/heads/staging", { event: "push" }).deploy);
+  assert.equal(push.deploy.enabled, true);
+});
+
+test("PR reuse rejects unknown checks, typed gates, environments, and full-history gates", () => {
+  const { issues } = parseConfig({
+    version: 1,
+    gates: {
+      audit: { type: "pnpm-audit", dirs: ["server"] },
+      deployed: { type: "command", environment: "staging", run: "true" },
+      history: { type: "command", full_history: true, run: "true" },
+    },
+    ci: { reuse_pull_request: { base: "staging", components: ["missing"], gates: ["audit", "deployed", "history", "unknown"] } },
+  });
+  assert.ok(issues.some(({ path, message }) => path === "ci.reuse_pull_request.components" && message.includes("missing")));
+  for (const id of ["audit", "deployed", "history", "unknown"]) {
+    assert.ok(issues.some(({ path, message }) => path === "ci.reuse_pull_request.gates" && message.includes(id)), id);
+  }
+});

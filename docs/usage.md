@@ -328,3 +328,37 @@ Before the first deploy run, make sure this repo can see the secrets *its*
 | migrate step can't connect to DB | `DATABASE_URL`/`DIRECT_URL` not set on the bound Environment | §4 — add Environment secrets |
 | `plan` dies in ~10s: `Multiple versions of pnpm specified` / `ERR_PNPM_BAD_PM_VERSION` | the `plan` job runs with the caller repo's root as cwd; an older central pinned a bare `version:` on `pnpm/action-setup`, which collides with a caller that has a root `packageManager` (callers with no root `package.json`, e.g. growthbyalex, were immune — which is why it slipped through) | fixed in `v1`: the plan job now reads pnpm from the interpreter's own `.pba-tool/package.json` and never touches the caller's manifest. Re-point your caller at `@v1` and re-run. (Do **not** delete your repo's `packageManager` to dodge it.) |
 | `@v1` not found | tag never pushed | §2 |
+
+## Reuse PR checks on the same merge-queue source tree
+
+Select checks that depend only on the source tree, locked dependencies, and
+local test fixtures. Use command gates without a GitHub Environment or full
+history for this selection.
+
+```yaml
+ci:
+  reuse_pull_request:
+    base: staging
+    components: [server, app, marketing]
+    gates: [server-jest-1, server-jest-2]
+```
+
+Pin the caller job named `ci` to `.github/workflows/pipeline-pr-ci-reuse.yml`
+for merge groups and same-repository pull requests that run on GitHub.
+Use `.github/workflows/pipeline-pr-ci-with-runner-fallback.yml` for
+same-repository PRs routed through the laptop, passing the same workflow and
+interpreter pin. For signed reuse with the laptop, point `dispatch_ref`
+at the PR’s protected base branch. The complete hosted and laptop or
+fallback result must pass before a GitHub-hosted job signs it.
+
+Both callers need `contents: read`, `attestations: write`, and
+`id-token: write`. The laptop caller also needs `actions: write` for
+dispatch. The reusable workflows grant signing permission only to isolated
+verification jobs. Keep branch pushes on the ordinary `pipeline.yml`
+deployment path.
+
+The merge queue reuses declared checks when a signed, passing
+same-repository PR matches the checkout tree, base commit, PR number,
+and pinned PipelineByAlex revision. Receipts expire after 24 hours.
+Checks outside the selection run on the queue candidate. A changed tree
+or base, an expired receipt, or unavailable evidence runs the full plan.

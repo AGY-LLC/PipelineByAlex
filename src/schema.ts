@@ -164,6 +164,10 @@ export const ciSchema = z
     // Checks that depend only on the revision and can use a successful
     // staging merge-group run as evidence.
     reuse_merge_group: ciJobSelectionSchema.optional(),
+    reuse_pull_request: ciJobSelectionSchema.extend({ base: branchName })
+      .refine(({ components, gates }) => components.length + gates.length > 0,
+        "Select at least one deterministic CI check")
+      .optional(),
     // Managed CI may run these checks on the laptop. The configured runner
     // still supplies ordinary CI and the hosted fallback.
     laptop_pool: ciJobSelectionSchema.extend({
@@ -408,7 +412,7 @@ export function parseConfig(raw: unknown): ParseResult {
   const gateIds = new Set(Object.keys(config.gates));
   const targetIds = new Set(Object.keys(config.targets));
   const ciJobIds = new Set([...componentIds, ...gateIds]);
-  for (const selection of ["reuse_merge_group", "laptop_pool"] as const) {
+  for (const selection of ["reuse_merge_group", "reuse_pull_request", "laptop_pool"] as const) {
     for (const [kind, defined] of [["components", componentIds], ["gates", gateIds]] as const) {
       for (const id of config.ci[selection]?.[kind] ?? []) {
         if (!defined.has(id)) {
@@ -419,6 +423,17 @@ export function parseConfig(raw: unknown): ParseResult {
           });
         }
       }
+    }
+  }
+
+  for (const id of config.ci.reuse_pull_request?.gates ?? []) {
+    const gate = Object.hasOwn(config.gates, id) ? config.gates[id] : undefined;
+    if (gate && (gate.type !== "command" || gate.environment || gate.full_history)) {
+      issues.push({
+        path: "ci.reuse_pull_request.gates",
+        message: `"${id}" must be a command gate without an environment or full history`,
+        severity: "error",
+      });
     }
   }
 

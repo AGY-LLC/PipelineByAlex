@@ -132,12 +132,15 @@ function cmdPlan(args: Args): void {
     nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
     verifiedMergeGroupRun: mode === "as-configured" ? process.env.PBA_VERIFIED_MERGE_GROUP_RUN : undefined,
     managedLaptopAttempt: mode === "pool-only",
+    checkoutTree: mode === "as-configured" ? process.env.PBA_CHECKOUT_TREE : undefined,
+    verifiedPullRequestTree: mode === "as-configured" ? process.env.PBA_VERIFIED_PR_TREE : undefined,
   });
   const selection = shareComponentCheckout(
     config, selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool), mode,
   );
   const gates = shareGateCheckout(config, selection.gates, process.env.PBA_SHARED_CHECKOUT_GATES, mode);
   writeOutputs({
+    can_attest_pr: String(plan.canAttestPullRequest === true),
     components: JSON.stringify(encodeScripts(selection.components)),
     gates: JSON.stringify(encodeScripts(gates)),
     smoke: JSON.stringify(encodeScripts(plan.smoke)),

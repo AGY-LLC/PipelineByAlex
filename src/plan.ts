@@ -41,6 +41,8 @@ export interface PlanOptions {
   nisatsuStagingSentry?: boolean;
   verifiedMergeGroupRun?: string;
   managedLaptopAttempt?: boolean;
+  checkoutTree?: string;
+  verifiedPullRequestTree?: string;
 }
 
 export interface DeployPlan {
@@ -60,6 +62,7 @@ export interface Plan {
   gates: MatrixEntry[];
   smoke: MatrixEntry[];
   deploy: DeployPlan;
+  canAttestPullRequest?: true;
 }
 
 const SH = "set -euo pipefail";
@@ -475,17 +478,23 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
   }
   const gateEvent = opts.event === "merge_group" ? "pull_request" : opts.event;
   const laptopComponents = new Set(opts.managedLaptopAttempt ? config.ci.laptop_pool?.components : []);
-  const components = Object.entries(config.components).map(([id, comp]) =>
-    componentEntry(id, comp, config, laptopComponents.has(id)),
-  );
+  const prReuse = config.ci.reuse_pull_request;
+  const matchingTarget = prReuse !== undefined && prReuse.base === baseRef;
+  const verifiedPR = matchingTarget && opts.event === "merge_group" &&
+    /^(?!0{40}$)[a-f0-9]{40}$/.test(opts.checkoutTree ?? "") &&
+    opts.checkoutTree === opts.verifiedPullRequestTree ? prReuse : undefined;
+  const components = Object.entries(config.components)
+    .filter(([id]) => !verifiedPR?.components.includes(id))
+    .map(([id, comp]) => componentEntry(id, comp, config, laptopComponents.has(id)));
   const gates = Object.entries(config.gates)
-    .filter(([, gate]) => gateApplies(gate, gateEvent, baseRef))
+    .filter(([id, gate]) => !verifiedPR?.gates.includes(id) && gateApplies(gate, gateEvent, baseRef))
     .map(([id, gate]) => gateEntry(id, gate, config));
   const smoke = Object.entries(config.smoke)
     .filter(([id]) => !opts.suite || id === opts.suite)
     .map(([id, suite]) => smokeEntry(id, suite, config));
   const deploy = buildDeployPlan(config, ref, opts);
   const plan: Plan = { components, gates, smoke, deploy };
+  if (matchingTarget && opts.event === "pull_request") plan.canAttestPullRequest = true;
   const reuse = config.ci.reuse_merge_group;
   if (!reuse || opts.event !== "push" || ref !== "refs/heads/staging" ||
       !/^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "")) {

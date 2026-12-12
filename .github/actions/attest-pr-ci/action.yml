@@ -1,0 +1,26 @@
+name: Attest passing PR CI
+description: Sign the exact source tree and base tested by the reusable workflow.
+inputs:
+  workflow_sha:
+    description: Immutable revision of the trusted reusable workflow.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Compute the attestation subject
+      id: receipt
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PBA_WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+        PBA_ACTION_PATH: ${{ github.action_path }}
+      run: node "$PBA_ACTION_PATH/../../scripts/pr-ci-evidence.mjs"
+    - name: Sign passing PR CI for this tree and base
+      if: steps.receipt.outputs.digest != ''
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-name: pipelinebyalex-pr-ci
+        subject-digest: ${{ steps.receipt.outputs.digest }}
+        predicate-type: https://github.com/AGY-LLC/PipelineByAlex/ci/pr-tree/v1
+        predicate: '{}'
+        create-storage-record: false

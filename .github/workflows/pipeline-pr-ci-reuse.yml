@@ -1,0 +1,77 @@
+name: pba PR CI with source-tree reuse
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  prepare:
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      verified_tree: ${{ steps.evidence.outputs.verified_tree }}
+    steps:
+      - name: Check out the pinned evidence tool
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        id: receipt_tool
+        continue-on-error: true
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Resolve the PR receipt from the exact event head
+        if: steps.receipt_tool.outcome == 'success'
+        id: evidence
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: node .github/scripts/pr-ci-evidence.mjs
+
+  pipeline:
+    needs: prepare
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pipeline.yml
+    with:
+      use_workflow_pin: true
+      verified_pr_tree: ${{ needs.prepare.outputs.verified_tree }}
+
+  verify:
+    needs: pipeline
+    if: always()
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Require the pipeline to pass
+        env:
+          PIPELINE_RESULT: ${{ needs.pipeline.result }}
+        run: test "$PIPELINE_RESULT" = success
+      - name: Check out the pinned evidence tool
+        if: github.event_name == 'pull_request' && needs.pipeline.outputs.can_attest_pr == 'true'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        id: receipt_tool
+        continue-on-error: true
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .pba-receipt
+          persist-credentials: false
+      - name: Attest passing PR CI
+        if: steps.receipt_tool.outcome == 'success'
+        uses: ./.pba-receipt/.github/actions/attest-pr-ci
+        continue-on-error: true
+        with:
+          workflow_sha: ${{ job.workflow_sha }}
