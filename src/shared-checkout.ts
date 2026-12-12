@@ -1,5 +1,45 @@
-import type { MatrixEntry } from "./plan.js";
+import type { MatrixEntry, Plan } from "./plan.js";
 import type { Config } from "./schema.js";
+
+type CiJobs = Pick<Plan, "components" | "gates">;
+
+function validateCheckGroup(checks: MatrixEntry[], localNode: boolean): void {
+  const first = checks[0]!;
+  const runner = JSON.stringify(first.runner);
+  if (checks.some((check) => JSON.stringify(check.runner) !== runner)) {
+    throw new Error("All checks sharing a checkout must use the same runner");
+  }
+  if (localNode && checks.some(({ setup, local_pnpm_store, node, pnpm }) =>
+    setup !== "node" || !local_pnpm_store || node !== first.node || pnpm !== first.pnpm
+  )) {
+    throw new Error("Laptop checks sharing a checkout must use the same Node and pnpm setup");
+  }
+}
+
+function sharedCheckScript(checks: Pick<MatrixEntry, "id" | "script">[]): string {
+  return [
+    "set -euo pipefail",
+    'check_dir=$(mktemp -d)',
+    "trap 'rm -rf \"$check_dir\"' EXIT",
+    "result=0",
+    "run_check() {",
+    "  local name",
+    "  name=$(printf '%s' \"$1\" | base64 -d)",
+    "  printf '::group::%s\\n' \"$name\"",
+    "  printf '%s' \"$2\" | base64 -d > \"$check_dir/check.sh\"",
+    '  if ! bash "$check_dir/check.sh"; then',
+    "    printf '%s failed\\n' \"$name\" >&2",
+    "    result=1",
+    "  fi",
+    "  printf '::endgroup::\\n'",
+    "}",
+    ...checks.map(({ id, script }) =>
+      "run_check '" + Buffer.from(id, "utf8").toString("base64") + "' '" +
+      Buffer.from(script, "utf8").toString("base64") + "'",
+    ),
+    'exit "$result"',
+  ].join("\n");
+}
 
 export function shareGateCheckout(
   config: Config,
@@ -39,44 +79,49 @@ export function shareGateCheckout(
   if (otherJobs.some(({ id }) => id === batchId)) {
     throw new Error(`The shared checkout job conflicts with the ${batchId} gate`);
   }
-  const runner = JSON.stringify(first.runner);
-  if (checks.some((check) => JSON.stringify(check.runner) !== runner)) {
-    throw new Error("All gates sharing a checkout must use the same runner");
-  }
-
-  if (laptopGates && checks.some(({ local_pnpm_store, node, pnpm }) =>
-    !local_pnpm_store || node !== first.node || pnpm !== first.pnpm
-  )) {
-    throw new Error("Laptop gates sharing a checkout must use the same Node and pnpm setup");
-  }
-
-  const script = [
-    "set -euo pipefail",
-    'check_dir=$(mktemp -d)',
-    "trap 'rm -rf \"$check_dir\"' EXIT",
-    "result=0",
-    "run_check() {",
-    "  local name",
-    "  name=$(printf '%s' \"$1\" | base64 -d)",
-    "  printf '::group::%s\\n' \"$name\"",
-    "  printf '%s' \"$2\" | base64 -d > \"$check_dir/check.sh\"",
-    '  if ! bash "$check_dir/check.sh"; then',
-    "    printf '%s failed\\n' \"$name\" >&2",
-    "    result=1",
-    "  fi",
-    "  printf '::endgroup::\\n'",
-    "}",
-    ...checks.map(({ id, script }) =>
-      "run_check '" + Buffer.from(id, "utf8").toString("base64") + "' '" +
-      Buffer.from(script, "utf8").toString("base64") + "'",
-    ),
-    'exit "$result"',
-  ].join("\n");
+  validateCheckGroup(checks, Boolean(laptopGates));
 
   return [...otherJobs, {
     ...first,
     id: batchId,
     fetch_depth: checks.some(({ fetch_depth }) => fetch_depth === 0) ? 0 : first.fetch_depth,
-    script,
+    script: sharedCheckScript(checks),
   }];
+}
+
+// The workflow supplies the original gate context under internal names so
+// each gate can run with its usual environment inside the component job.
+const laptopGateEnvironment = [
+  'export DATABASE_URL="" DIRECT_URL=""',
+  'export SHADOW_DATABASE_URL="$PBA_GATE_SHADOW_DATABASE_URL"',
+  'export BASE_REF="${PBA_GATE_BASE_REF#refs/heads/}"',
+  'export MERGE_GROUP_BASE_SHA="$PBA_GATE_MERGE_GROUP_BASE_SHA"',
+];
+
+export function shareComponentCheckout(config: Config, jobs: CiJobs, mode: string): CiJobs {
+  const groups = config.ci.laptop_pool?.shared_checkout_with_component;
+  if (mode !== "pool-only" || !groups) return jobs;
+
+  const grouped = new Set<string>();
+  const components = jobs.components.map((component) => {
+    if (!Object.hasOwn(groups, component.id)) return component;
+    const ids = new Set(groups[component.id]);
+    const gates = jobs.gates.filter(({ id }) => ids.has(id));
+    if (gates.length === 0) return component;
+
+    const checks = [component, ...gates];
+    validateCheckGroup(checks, true);
+    for (const { id } of gates) grouped.add(id);
+
+    return {
+      ...component,
+      fetch_depth: checks.some(({ fetch_depth }) => fetch_depth === 0) ? 0 : component.fetch_depth,
+      script: sharedCheckScript([component, ...gates.map(({ id, script }) => ({
+        id,
+        script: [...laptopGateEnvironment, script].join("\n"),
+      }))]),
+    };
+  });
+
+  return grouped.size ? { components, gates: jobs.gates.filter(({ id }) => !grouped.has(id)) } : jobs;
 }

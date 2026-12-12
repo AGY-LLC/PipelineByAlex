@@ -263,6 +263,24 @@ job. Use gates that can share a checkout and Node setup. Each gate runs in
 its own shell and any failed gate fails the job. Hosted fallback runs the
 individual gates on their configured runners.
 
+Use `shared_checkout_with_component` to run Node command gates in the same
+laptop job as a Node component. Select the component and gates in the laptop
+pool and give them the same runner label. The job runs the component first and
+reports each gate's result in its own log group. Hosted fallback schedules
+the original jobs independently.
+
+```yaml
+ci:
+  laptop_pool:
+    components: [app]
+    gates: [app-unit]
+    runner_labels:
+      app: laptop-slot-2
+      app-unit: laptop-slot-2
+    shared_checkout_with_component:
+      app: [app-unit]
+```
+
 The workflow starts ordinary hosted checks while waiting for the laptop.
 It cancels unavailable attempts and runs the selected checks on GitHub.
 A failed check command on the laptop fails CI. The wrapper performs
