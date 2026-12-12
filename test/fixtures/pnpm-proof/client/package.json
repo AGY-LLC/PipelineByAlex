@@ -1,0 +1,8 @@
+{
+  "name": "pba-cache-proof-client",
+  "private": true,
+  "packageManager": "pnpm@11.6.0",
+  "dependencies": {
+    "is-odd": "3.0.1"
+  }
+}

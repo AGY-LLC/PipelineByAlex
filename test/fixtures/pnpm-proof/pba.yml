@@ -1,0 +1,15 @@
+version: 1
+name: pnpm-cache-proof
+
+defaults:
+  runner: ubuntu-26.04
+  node: 22
+
+gates:
+  multiple-lockfiles:
+    type: command
+    name: Verify both workspace dependencies
+    setup: node
+    installs: [test/fixtures/pnpm-proof/server, test/fixtures/pnpm-proof/client]
+    run: |
+      node -e 'const assert = require("node:assert/strict"); assert.equal(require("./test/fixtures/pnpm-proof/server/node_modules/is-number")(42), true); assert.equal(require("./test/fixtures/pnpm-proof/client/node_modules/is-odd")(3), true); console.log("Both installed workspace dependencies are usable");'

@@ -1,0 +1,8 @@
+{
+  "name": "pba-cache-proof-server",
+  "private": true,
+  "packageManager": "pnpm@11.6.0",
+  "dependencies": {
+    "is-number": "7.0.0"
+  }
+}

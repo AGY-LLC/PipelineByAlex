@@ -1,0 +1,21 @@
+name: Multi-workspace dependency cache proof
+
+on:
+  push:
+    branches: [codex/pba-multi-lockfile-cache-proof-20261212]
+
+permissions:
+  contents: read
+
+jobs:
+  seed:
+    uses: ./.github/workflows/pipeline.yml
+    with:
+      pba_ref: ${{ github.sha }}
+      config: test/fixtures/pnpm-proof/pba.yml
+  warm:
+    needs: seed
+    uses: ./.github/workflows/pipeline.yml
+    with:
+      pba_ref: ${{ github.sha }}
+      config: test/fixtures/pnpm-proof/pba.yml
