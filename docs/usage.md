@@ -184,12 +184,13 @@ docker:
   dependency_cache: base
 ```
 
-GitHub-hosted Linux jobs import dependency layers into a job-local BuildKit
-builder. A successful verification on a protected branch push can publish the
-dependency stage to the repository's Actions cache. The stage can build from
-scratch when layers are missing, and the ordinary Docker commands run if
-cache setup fails. Every run still executes the verification stage. Laptop
-runners use their own Docker daemon and local layers.
+GitHub-hosted Linux jobs pass the cache directly to every declared build target
+and the verification target in one Docker Bake invocation. BuildKit rebuilds
+missing layers and always executes the verification stage. A successful
+verification on a protected branch push can publish the dependency stage to
+the repository's Actions cache. If the cache builder cannot start, PBA runs the
+same targets with the ordinary Docker commands. Laptop runners use their own
+Docker daemon and local layers.
 
 ### Run short source checks in one job
 

@@ -114,10 +114,10 @@ function nodeComponentScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function pythonDockerScript(comp: Component, sharedDaemon: boolean, useCacheBuilder: boolean): string {
+function pythonDockerScript(comp: Component, sharedDaemon: boolean): string {
   const docker = comp.docker!;
   if (docker.verify || sharedDaemon) {
-    const { builds, test } = pbaDockerCommands(docker, comp.dir, useCacheBuilder);
+    const { builds, test } = pbaDockerCommands(docker, comp.dir);
     return [SH, ...builds.map(({ run }) => run), ...(test ? [test] : [])].join("\n");
   }
   const ctx = docker.context ?? comp.dir;
@@ -177,7 +177,7 @@ function componentEntry(id: string, comp: Component, config: Config, managedLapt
       needs_db,
       ...common,
       ...(dockerCache ? { docker_cache: dockerCache } : {}),
-      script: pythonDockerScript(comp, sharedDaemon, Boolean(dockerCache)),
+      script: pythonDockerScript(comp, sharedDaemon),
     };
   }
   return {
