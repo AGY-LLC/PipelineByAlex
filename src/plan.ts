@@ -1,4 +1,5 @@
-import type { Component, Config, Gate, SmokeSuite, Target } from "./schema.js";
+import { pbaDockerCommands } from "./pba-docker.js";
+import { usesPbaRunnerPool, type Component, type Config, type Gate, type SmokeSuite, type Target } from "./schema.js";
 
 // ---------------------------------------------------------------------------
 // `pba plan` — the runtime interpreter.
@@ -17,6 +18,7 @@ export interface MatrixEntry {
   python: string;
   runner: string | string[];
   cache_path: string;
+  local_pnpm_store?: true;
   needs_db: boolean;
   // Git checkout depth for this job's checkout. 0 = full history (needed for
   // merge-base / append-only diffs); 1 = shallow (the default).
@@ -37,6 +39,8 @@ export interface PlanOptions {
   suite?: string; // run only this smoke suite (empty = all)
   repository?: string;
   nisatsuStagingSentry?: boolean;
+  verifiedMergeGroupRun?: string;
+  managedLaptopAttempt?: boolean;
   checkoutTree?: string;
   verifiedPullRequestTree?: string;
 }
@@ -58,7 +62,7 @@ export interface Plan {
   gates: MatrixEntry[];
   smoke: MatrixEntry[];
   deploy: DeployPlan;
-  canAttestPullRequest: boolean;
+  canAttestPullRequest?: true;
 }
 
 const SH = "set -euo pipefail";
@@ -112,8 +116,12 @@ function nodeComponentScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function pythonDockerScript(comp: Component): string {
+function pythonDockerScript(comp: Component, sharedDaemon: boolean): string {
   const docker = comp.docker!;
+  if (docker.verify || sharedDaemon) {
+    const { builds, test } = pbaDockerCommands(docker, comp.dir);
+    return [SH, ...builds.map(({ run }) => run), ...(test ? [test] : [])].join("\n");
+  }
   const ctx = docker.context ?? comp.dir;
   const img = imageName(comp.dir);
   const lines = [SH];
@@ -134,7 +142,7 @@ function pythonPlainScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function componentEntry(id: string, comp: Component, config: Config): MatrixEntry {
+function componentEntry(id: string, comp: Component, config: Config, managedLaptop: boolean): MatrixEntry {
   const runner = comp.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
   const python = comp.python ?? config.defaults.python;
@@ -153,6 +161,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
       cache_path: `${comp.dir}/pnpm-lock.yaml`,
       needs_db,
       ...common,
+      ...(usesPbaRunnerPool(runner) ? { local_pnpm_store: true as const } : {}),
       script: nodeComponentScript(comp),
     };
   }
@@ -167,7 +176,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
       cache_path: "",
       needs_db,
       ...common,
-      script: pythonDockerScript(comp),
+      script: pythonDockerScript(comp, managedLaptop || usesPbaRunnerPool(runner)),
     };
   }
   return {
@@ -186,12 +195,19 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
 // ---- gate scripts ---------------------------------------------------------
 
 function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
-  const runner = config.defaults.runner;
+  const runner = gate.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
   const python = config.defaults.python;
 
   // Defaults shared by the typed gates (audit / drift): shallow, no env.
-  const common = { fetch_depth: 1, environment: "", pnpm: pnpmVersion(config) };
+  const nodeGate = gate.type !== "command" || gate.setup === "node";
+  const localPnpmStore = nodeGate && usesPbaRunnerPool(runner) ? { local_pnpm_store: true as const } : {};
+  const common = {
+    fetch_depth: 1,
+    environment: "",
+    pnpm: pnpmVersion(config),
+    ...localPnpmStore,
+  };
 
   if (gate.type === "pnpm-audit") {
     const blocks = gate.dirs.map((dir) =>
@@ -258,11 +274,12 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
     node,
     python,
     runner,
-    cache_path: gate.setup === "node" ? `${gate.dir}/pnpm-lock.yaml` : "",
+    cache_path: gate.setup === "node" && gate.cache !== false ? `${gate.dir}/pnpm-lock.yaml` : "",
     needs_db: false,
     fetch_depth: gate.full_history ? 0 : 1,
     environment: gate.environment ?? "",
     pnpm: pnpmVersion(config),
+    ...localPnpmStore,
     script: lines.join("\n"),
   };
 }
@@ -460,21 +477,35 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     throw new Error("A merge group requires a target branch.");
   }
   const gateEvent = opts.event === "merge_group" ? "pull_request" : opts.event;
-  const reuse = config.ci.reuse_pull_request;
-  const eligible = reuse !== undefined && reuse.base === baseRef;
-  const reuseVerified = eligible && opts.event === "merge_group" &&
+  const laptopComponents = new Set(opts.managedLaptopAttempt ? config.ci.laptop_pool?.components : []);
+  const prReuse = config.ci.reuse_pull_request;
+  const matchingTarget = prReuse !== undefined && prReuse.base === baseRef;
+  const verifiedPR = matchingTarget && opts.event === "merge_group" &&
     /^(?!0{40}$)[a-f0-9]{40}$/.test(opts.checkoutTree ?? "") &&
-    opts.checkoutTree === opts.verifiedPullRequestTree;
+    opts.checkoutTree === opts.verifiedPullRequestTree ? prReuse : undefined;
   const components = Object.entries(config.components)
-    .filter(([id]) => !reuseVerified || !reuse.components.includes(id))
-    .map(([id, comp]) => componentEntry(id, comp, config));
+    .filter(([id]) => !verifiedPR?.components.includes(id))
+    .map(([id, comp]) => componentEntry(id, comp, config, laptopComponents.has(id)));
   const gates = Object.entries(config.gates)
-    .filter(([, gate]) => gateApplies(gate, gateEvent, baseRef))
+    .filter(([id, gate]) => !verifiedPR?.gates.includes(id) && gateApplies(gate, gateEvent, baseRef))
     .map(([id, gate]) => gateEntry(id, gate, config));
   const smoke = Object.entries(config.smoke)
     .filter(([id]) => !opts.suite || id === opts.suite)
     .map(([id, suite]) => smokeEntry(id, suite, config));
   const deploy = buildDeployPlan(config, ref, opts);
-  return { components, gates, smoke, deploy,
-    canAttestPullRequest: eligible && opts.event === "pull_request" };
+  const plan: Plan = { components, gates, smoke, deploy };
+  if (matchingTarget && opts.event === "pull_request") plan.canAttestPullRequest = true;
+  const reuse = config.ci.reuse_merge_group;
+  if (!reuse || opts.event !== "push" || ref !== "refs/heads/staging" ||
+      !/^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "")) {
+    return plan;
+  }
+  return {
+    ...plan,
+    components: components.filter(({ id }) => !reuse.components.includes(id)),
+    gates: gates.filter(({ id, environment }) =>
+      environment !== "" || !reuse.gates.includes(id) ||
+      !gateApplies(config.gates[id]!, "pull_request", "staging"),
+    ),
+  };
 }

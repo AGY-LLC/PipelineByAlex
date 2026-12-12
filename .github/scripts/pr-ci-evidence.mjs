@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const predicateType = "https://github.com/AGY-LLC/PipelineByAlex/ci/pr-tree/v1";
-const signerIdentity = String.raw`^https://github\.com/(?i:AGY-LLC/PipelineByAlex)/\.github/workflows/pipeline-pr-ci-reuse\.yml@`;
+const signerIdentity = String.raw`^https://github\.com/(?i:AGY-LLC/PipelineByAlex)/\.github/workflows/(pipeline-pr-ci-reuse|pipeline-pr-ci-with-runner-fallback)\.yml@`;
 const isSha = (value) => typeof value === "string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(value);
 const maximumAge = 24 * 60 * 60 * 1000;
 
@@ -24,11 +24,12 @@ export function receiptScope(env, event) {
     const pr = pull.number;
     const base = pull.base?.sha;
     const target = pull.base?.ref;
+    const source = pull.head?.sha;
     const sourceRef = "refs/pull/" + pr + "/merge";
-    if (!Number.isSafeInteger(pr) || pr <= 0 || !isSha(base) || !target ||
+    if (!Number.isSafeInteger(pr) || pr <= 0 || !isSha(base) || !isSha(source) || !target ||
         env.GITHUB_REF !== sourceRef ||
         pull.head?.repo?.full_name?.toLowerCase() !== repo) return;
-    return { repo, head, pipeline, base, target, sourceRef, issue: true };
+    return { repo, head, pipeline, base, target, sourceRef, source, issue: true };
   }
 
   if (env.GITHUB_EVENT_NAME === "merge_group" && group) {
@@ -81,6 +82,8 @@ export function prepareEvidence(env, event, run = github, now = Date.now()) {
     if (commit.sha !== scope.head || !isSha(tree)) return {};
     const receipt = subject(scope, tree);
     if (scope.issue) {
+      const parents = commit.parents;
+      if (parents?.length !== 2 || parents[0]?.sha !== scope.base || parents[1]?.sha !== scope.source) return {};
       return { digest: "sha256:" + createHash("sha256").update(receipt).digest("hex") };
     }
 

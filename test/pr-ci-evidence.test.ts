@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -10,13 +11,14 @@ const repository = { full_name: "AGY-LLC/example" };
 const pipeline = "a".repeat(40);
 const base = "b".repeat(40);
 const prHead = "c".repeat(40);
+const source = "f".repeat(40);
 const queueHead = "d".repeat(40);
 const tree = "e".repeat(40);
 const now = Date.parse("2026-12-12T08:00:00Z");
 
 const pullEvent = {
   repository,
-  pull_request: { number: 12, base: { ref: "staging", sha: base }, head: { repo: repository } },
+  pull_request: { number: 12, base: { ref: "staging", sha: base }, head: { repo: repository, sha: source } },
 };
 const group = {
   base_ref: "refs/heads/staging",
@@ -32,11 +34,25 @@ const verifiedAt = (timestamp: string) => [
   { verificationResult: { verifiedTimestamps: [{ timestamp }] } },
 ];
 
+function testedMergeCommit(testedTree = tree, baseSHA = base, sourceSHA = source) {
+  return JSON.stringify({ sha: prHead, tree: { sha: testedTree }, parents: [{ sha: baseSHA }, { sha: sourceSHA }] });
+}
+
+test("issuing a receipt requires the GitHub checkout to combine the event’s exact base and head", () => {
+  for (const lookup of [
+    () => testedMergeCommit(tree, queueHead),
+    () => testedMergeCommit(tree, base, queueHead),
+    () => JSON.stringify({ sha: prHead, tree: { sha: tree }, parents: [{ sha: base }] }),
+  ]) {
+    assert.deepEqual(prepareEvidence(prEnv, pullEvent, lookup), {});
+  }
+});
+
 test("a passing PR and an identical queue tree use the same GitHub-verified receipt", () => {
   const issued = prepareEvidence(prEnv, pullEvent, (argv: string[]) => {
     assert.equal(argv[0], "api");
     assert.ok(argv[1]?.endsWith("/" + prHead));
-    return JSON.stringify({ sha: prHead, tree: { sha: tree } });
+    return testedMergeCommit();
   });
 
   function lookup(args: string[]) {
@@ -46,7 +62,7 @@ test("a passing PR and an identical queue tree use the same GitHub-verified rece
     assert.equal(digest, issued.digest);
     assert.deepEqual(args.slice(5, 9), [
       "--cert-identity-regex",
-      String.raw`^https://github\.com/(?i:AGY-LLC/PipelineByAlex)/\.github/workflows/pipeline-pr-ci-reuse\.yml@` + pipeline + "$",
+      String.raw`^https://github\.com/(?i:AGY-LLC/PipelineByAlex)/\.github/workflows/(pipeline-pr-ci-reuse|pipeline-pr-ci-with-runner-fallback)\.yml@` + pipeline + "$",
       "--signer-digest", pipeline,
     ]);
     assert.ok(args.includes("refs/pull/12/merge"));
@@ -61,7 +77,7 @@ test("a passing PR and an identical queue tree use the same GitHub-verified rece
 
 test("a different base, tree, interpreter or PR number requires different evidence", () => {
   function digest(forEnv = prEnv, event = pullEvent, testedTree = tree) {
-    const result = prepareEvidence(forEnv, event, () => JSON.stringify({ sha: prHead, tree: { sha: testedTree } }));
+    const result = prepareEvidence(forEnv, event, () => testedMergeCommit(testedTree, event.pull_request.base.sha));
     assert.match(result.digest, /^sha256:[a-f0-9]{64}$/);
     return result.digest;
   }
@@ -119,6 +135,43 @@ test("signing authority is limited to the hosted attestation job", () => {
   assert.match(verify.steps[1].if, /needs.pipeline.outputs.can_attest_pr == 'true'/);
   assert.equal(verify.steps[1].with.repository, "${{ job.workflow_repository }}");
   assert.equal(verify.steps[1].with.ref, "${{ job.workflow_sha }}");
-  assert.equal(verify.steps[3].with["predicate-type"], predicateType);
+  assert.equal(verify.steps[2].uses, "./.pba-receipt/.github/actions/attest-pr-ci");
   assert.equal(verify["runs-on"], "ubuntu-slim");
+
+  const signer = parse(readFileSync(".github/actions/attest-pr-ci/action.yml", "utf8"));
+  assert.equal(signer.runs.steps[1].with["predicate-type"], predicateType);
+  assert.match(signer.runs.steps[1].if, /steps.receipt.outputs.digest/);
+});
+
+test("laptop or hosted fallback must pass before the pinned workflow can sign", () => {
+  const workflow = parse(readFileSync(".github/workflows/pipeline-pr-ci-with-runner-fallback.yml", "utf8"));
+  const fallback = parse(readFileSync(".github/workflows/ci-with-runner-fallback.yml", "utf8"));
+  assert.deepEqual(workflow.permissions, {});
+  assert.equal(workflow.jobs.pipeline.uses, "./.github/workflows/ci-with-runner-fallback.yml");
+  assert.match(workflow.jobs.pipeline.if, /head.repo.full_name == github.repository/);
+  assert.deepEqual(workflow.jobs.pipeline.permissions, { actions: "write", contents: "read" });
+  assert.equal(fallback.on.workflow_call.outputs.can_attest_pr.value, "${{ jobs.hosted.outputs.can_attest_pr }}");
+
+  const verify = workflow.jobs.verify;
+  assert.equal(verify.needs, "pipeline");
+  assert.equal(verify["runs-on"], "ubuntu-slim");
+  assert.deepEqual(verify.permissions, { contents: "read", "id-token": "write", attestations: "write" });
+  const [guard, checkout, sign] = verify.steps;
+  assert.deepEqual(guard.env, {
+    PIPELINE_RESULT: "${{ needs.pipeline.result }}",
+    PIPELINE_PIN: "${{ inputs.pba_ref }}",
+    WORKFLOW_SHA: "${{ job.workflow_sha }}",
+  });
+  assert.match(checkout.if, /can_attest_pr == 'true' && inputs.dispatch_ref == github.base_ref/);
+  assert.equal(checkout.with.ref, "${{ job.workflow_sha }}");
+  assert.equal(sign.if, "steps.receipt_tool.outcome == 'success'");
+  assert.equal(sign.uses, "./.pba-receipt/.github/actions/attest-pr-ci");
+  function verifyPipeline(result: string, pin = pipeline) {
+    return spawnSync("bash", ["-c", guard.run], {
+      env: { ...process.env, PIPELINE_RESULT: result, PIPELINE_PIN: pin, WORKFLOW_SHA: pipeline },
+    }).status;
+  }
+  assert.equal(verifyPipeline("success"), 0);
+  for (const result of ["failure", "skipped", "cancelled"]) assert.notEqual(verifyPipeline(result), 0);
+  assert.notEqual(verifyPipeline("success", base), 0);
 });

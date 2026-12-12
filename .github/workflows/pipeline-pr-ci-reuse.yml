@@ -67,22 +67,11 @@ jobs:
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
+          path: .pba-receipt
           persist-credentials: false
-      - name: Compute the attestation subject for this PR
+      - name: Attest passing PR CI
         if: steps.receipt_tool.outcome == 'success'
-        id: receipt
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: node .github/scripts/pr-ci-evidence.mjs
-      - name: Attest passing PR CI for the tested source tree and base
-        if: steps.receipt.outputs.digest != ''
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        uses: ./.pba-receipt/.github/actions/attest-pr-ci
         continue-on-error: true
         with:
-          subject-name: pipelinebyalex-pr-ci
-          subject-digest: ${{ steps.receipt.outputs.digest }}
-          predicate-type: https://github.com/AGY-LLC/PipelineByAlex/ci/pr-tree/v1
-          predicate: '{}'
-          create-storage-record: false
+          workflow_sha: ${{ job.workflow_sha }}

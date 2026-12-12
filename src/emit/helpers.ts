@@ -1,4 +1,4 @@
-import type { Component, Defaults } from "../schema.js";
+import { usesPbaRunnerPool, type Component, type Defaults } from "../schema.js";
 
 // Loose object types for the workflow YAML we emit. The `yaml` package
 // serializes plain objects; we keep insertion order meaningful.
@@ -69,23 +69,31 @@ export function checkoutStep(opts?: { fetchDepth?: number }): Step {
   return step;
 }
 
+const LOCAL_PNPM_STORE = String.raw`pba_store="$RUNNER_TOOL_CACHE/pba-pnpm-store"
+printf '%s=%s\n' npm_config_store_dir "$pba_store" pnpm_config_store_dir "$pba_store" >> "$GITHUB_ENV"`;
+
 /** pnpm/action-setup + setup-node with pnpm cache scoped to a workspace. */
-export function setupNodeSteps(dir: string, defaults: Defaults): Step[] {
+export function setupNodeSteps(dir: string, defaults: Defaults, runner?: Defaults["runner"], cache = true): Step[] {
+  const localStore = runner !== undefined && usesPbaRunnerPool(runner);
   const pnpmSetup: Step = { name: "Setup pnpm", uses: SETUP_PNPM };
   // Only pass `version` when pinned; otherwise action-setup reads
   // packageManager from package.json (passing both errors with
   // ERR_PNPM_BAD_PM_VERSION).
-  if (defaults.pnpm !== undefined) pnpmSetup.with = { version: String(defaults.pnpm) };
+  const pnpmInputs: Record<string, unknown> = {};
+  if (defaults.pnpm !== undefined) pnpmInputs.version = String(defaults.pnpm);
+  if (localStore) pnpmInputs.dest = "${{ runner.temp }}/setup-pnpm";
+  if (Object.keys(pnpmInputs).length > 0) pnpmSetup.with = pnpmInputs;
 
   return [
+    ...(localStore ? [runStep("Use runner-local pnpm store", LOCAL_PNPM_STORE)] : []),
     pnpmSetup,
     {
       name: "Setup Node",
       uses: SETUP_NODE,
       with: {
         "node-version": defaults.node,
-        cache: "pnpm",
-        "cache-dependency-path": `${dir}/pnpm-lock.yaml`,
+        ...(localStore ? { "package-manager-cache": false } : {}),
+        ...(!localStore && cache ? { cache: "pnpm", "cache-dependency-path": `${dir}/pnpm-lock.yaml` } : {}),
       },
     },
   ];

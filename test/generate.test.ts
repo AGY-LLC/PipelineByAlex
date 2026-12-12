@@ -1,12 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { hasErrors, parseConfig } from "../src/schema.js";
 import { generateFiles } from "../src/generate.js";
 import { buildCiWorkflow } from "../src/emit/ci.js";
 import { buildCallerWorkflow } from "../src/emit/caller.js";
-import type { CallerJob, Job } from "../src/emit/helpers.js";
+import { setupNodeSteps, type CallerJob, type Job } from "../src/emit/helpers.js";
 
 function cfg(extra: Record<string, unknown> = {}) {
   return parseConfig({
@@ -206,6 +209,36 @@ test("central pipeline exposes a stable verify check and deploys only after it s
   assert.deepEqual(deploy.needs, ["plan", "verify"]);
   assert.match(deploy.if, /needs\.plan\.result == 'success'/);
   assert.match(deploy.if, /needs\.verify\.result == 'success'/);
+});
+
+test("runner store setup exports both pnpm config prefixes", (t) => {
+  const { config } = cfg();
+  assert.ok(config);
+  const pool = ["self-hosted", "Linux", "X64", "pba-ci"];
+  const stepName = "Use runner-local pnpm store";
+  const staticScript = setupNodeSteps(".", config.defaults, pool)
+    .find(({ name }) => name === stepName)?.run;
+  assert.ok(typeof staticScript === "string");
+
+  const workflow = parseYaml(readFileSync(".github/workflows/pipeline.yml", "utf8")) as {
+    jobs: Record<"test" | "gates", Pick<Job, "steps">>;
+  };
+  for (const job of [workflow.jobs.test, workflow.jobs.gates]) {
+    const step = job.steps.find(({ name }) => name === stepName);
+    assert.ok(typeof step?.run === "string");
+    assert.equal(step.run.trimEnd(), staticScript);
+  }
+
+  const fixture = mkdtempSync(join(tmpdir(), "pba-pnpm-store-"));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const envFile = join(fixture, "github-env");
+  const toolCache = join(fixture, "runner tools");
+  const store = join(toolCache, "pba-pnpm-store");
+  execFileSync("bash", ["-e", "-c", staticScript], {
+    env: { GITHUB_ENV: envFile, RUNNER_TOOL_CACHE: toolCache },
+  });
+  assert.equal(readFileSync(envFile, "utf8"),
+    `npm_config_store_dir=${store}\npnpm_config_store_dir=${store}\n`);
 });
 
 test("central pipeline actions use immutable full commit SHAs", () => {
