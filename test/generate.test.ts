@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse as parseYaml } from "yaml";
+import { buildPlan } from "../src/plan.js";
 import { hasErrors, parseConfig } from "../src/schema.js";
 import { generateFiles } from "../src/generate.js";
 import { buildCiWorkflow } from "../src/emit/ci.js";
 import { buildCallerWorkflow } from "../src/emit/caller.js";
-import { buildPlan } from "../src/plan.js";
 import type { CallerJob, Job } from "../src/emit/helpers.js";
 
 function cfg(extra: Record<string, unknown> = {}) {
