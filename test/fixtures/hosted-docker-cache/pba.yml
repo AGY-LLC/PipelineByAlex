@@ -6,18 +6,18 @@ components:
     dir: test/fixtures/hosted-docker-cache
     language: python
     docker:
-      targets: [production]
+      targets: [production, sidecar]
       verify: ci-verification
       dependency_cache: base
   warm:
     dir: test/fixtures/hosted-docker-cache
     language: python
     docker:
-      targets: [production]
+      targets: [production, sidecar]
       verify: ci-verification
       dependency_cache: base
 ci:
-  push: [main]
-  pull_request: [main]
+  push: [codex/pba-hosted-docker-cache-proof-20261212]
+  pull_request: []
   laptop_pool:
     components: [warm]

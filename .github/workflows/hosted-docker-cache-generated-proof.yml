@@ -1,0 +1,146 @@
+# ─────────────────────────────────────────────────────────────────────────
+# GENERATED FROM pba.yml — DO NOT EDIT BY HAND.
+# Edit pba.yml and run `pba generate`. CI runs `pba check` to fail on drift.
+# ─────────────────────────────────────────────────────────────────────────
+
+name: Hosted Docker cache generated proof
+on:
+  push:
+    branches:
+      - codex/pba-hosted-docker-cache-proof-20261212
+permissions:
+  contents: read
+jobs:
+  cold:
+    name: Cold (docker build + tests)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Set up Docker dependency cache builder
+        id: docker-builder
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        continue-on-error: true
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          use: false
+      - name: Write Docker build plan
+        if: steps.docker-builder.outcome == 'success'
+        env:
+          PBA_DOCKER_BAKE_B64: eyJncm91cCI6eyJkZWZhdWx0Ijp7InRhcmdldHMiOlsiaW1hZ2UtMCIsImltYWdlLTEiLCJ2ZXJpZnkiXX19LCJ0YXJnZXQiOnsiaW1hZ2UtMCI6eyJjb250ZXh0IjoidGVzdC9maXh0dXJlcy9ob3N0ZWQtZG9ja2VyLWNhY2hlIiwidGFyZ2V0IjoicHJvZHVjdGlvbiIsIm91dHB1dCI6W3sidHlwZSI6ImNhY2hlb25seSJ9XX0sImltYWdlLTEiOnsiY29udGV4dCI6InRlc3QvZml4dHVyZXMvaG9zdGVkLWRvY2tlci1jYWNoZSIsInRhcmdldCI6InNpZGVjYXIiLCJvdXRwdXQiOlt7InR5cGUiOiJjYWNoZW9ubHkifV19LCJ2ZXJpZnkiOnsiY29udGV4dCI6InRlc3QvZml4dHVyZXMvaG9zdGVkLWRvY2tlci1jYWNoZSIsInRhcmdldCI6ImNpLXZlcmlmaWNhdGlvbiIsIm91dHB1dCI6W3sidHlwZSI6ImNhY2hlb25seSJ9XSwibm8tY2FjaGUtZmlsdGVyIjpbImNpLXZlcmlmaWNhdGlvbiJdfX19
+        run: printf '%s' "$PBA_DOCKER_BAKE_B64" | base64 -d > "$RUNNER_TEMP/pba-docker-bake.json"
+      - name: Run Docker builds and verification with dependency cache
+        id: docker-cache-verify
+        if: steps.docker-builder.outcome == 'success'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          builder: ${{ steps.docker-builder.outputs.name }}
+          source: .
+          files: ${{ runner.temp }}/pba-docker-bake.json
+          set: "*.cache-from=type=gha,version=2,scope=pba-docker-dependencies-v1-fa16b2b0c7de5d571c5d700b-${{ runner.arch }},timeout=30s"
+      - name: Build production image
+        run: |-
+          for attempt in 1 2 3; do
+            docker buildx build --progress=plain --output=type=cacheonly --target 'production' 'test/fixtures/hosted-docker-cache' && exit 0
+            [ "$attempt" = 3 ] && exit 1
+            echo "command failed (attempt ${attempt}/3); retrying in 30s" >&2
+            sleep 30
+          done
+        if: steps.docker-builder.outcome != 'success'
+      - name: Build sidecar image
+        run: |-
+          for attempt in 1 2 3; do
+            docker buildx build --progress=plain --output=type=cacheonly --target 'sidecar' 'test/fixtures/hosted-docker-cache' && exit 0
+            [ "$attempt" = 3 ] && exit 1
+            echo "command failed (attempt ${attempt}/3); retrying in 30s" >&2
+            sleep 30
+          done
+        if: steps.docker-builder.outcome != 'success'
+      - name: Run BuildKit verification
+        run: docker buildx build --progress=plain --output=type=cacheonly --target 'ci-verification' --no-cache-filter 'ci-verification' 'test/fixtures/hosted-docker-cache'
+        if: steps.docker-builder.outcome != 'success'
+      - name: Save Docker dependency layers
+        if: success() && steps.docker-cache-verify.outcome == 'success' && github.event_name == 'push' && github.ref_type == 'branch' && github.ref_protected
+        continue-on-error: true
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          builder: ${{ steps.docker-builder.outputs.name }}
+          context: test/fixtures/hosted-docker-cache
+          target: base
+          outputs: type=cacheonly
+          cache-to: type=gha,version=2,scope=pba-docker-dependencies-v1-fa16b2b0c7de5d571c5d700b-${{ runner.arch }},mode=max,timeout=1m,ignore-error=true
+  warm:
+    name: Warm (docker build + tests)
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Set up Docker dependency cache builder
+        id: docker-builder
+        if: runner.environment == 'github-hosted' && runner.os == 'Linux'
+        continue-on-error: true
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          use: false
+      - name: Write Docker build plan
+        if: steps.docker-builder.outcome == 'success'
+        env:
+          PBA_DOCKER_BAKE_B64: eyJncm91cCI6eyJkZWZhdWx0Ijp7InRhcmdldHMiOlsiaW1hZ2UtMCIsImltYWdlLTEiLCJ2ZXJpZnkiXX19LCJ0YXJnZXQiOnsiaW1hZ2UtMCI6eyJjb250ZXh0IjoidGVzdC9maXh0dXJlcy9ob3N0ZWQtZG9ja2VyLWNhY2hlIiwidGFyZ2V0IjoicHJvZHVjdGlvbiIsIm91dHB1dCI6W3sidHlwZSI6ImNhY2hlb25seSJ9XX0sImltYWdlLTEiOnsiY29udGV4dCI6InRlc3QvZml4dHVyZXMvaG9zdGVkLWRvY2tlci1jYWNoZSIsInRhcmdldCI6InNpZGVjYXIiLCJvdXRwdXQiOlt7InR5cGUiOiJjYWNoZW9ubHkifV19LCJ2ZXJpZnkiOnsiY29udGV4dCI6InRlc3QvZml4dHVyZXMvaG9zdGVkLWRvY2tlci1jYWNoZSIsInRhcmdldCI6ImNpLXZlcmlmaWNhdGlvbiIsIm91dHB1dCI6W3sidHlwZSI6ImNhY2hlb25seSJ9XSwibm8tY2FjaGUtZmlsdGVyIjpbImNpLXZlcmlmaWNhdGlvbiJdfX19
+        run: printf '%s' "$PBA_DOCKER_BAKE_B64" | base64 -d > "$RUNNER_TEMP/pba-docker-bake.json"
+      - name: Run Docker builds and verification with dependency cache
+        id: docker-cache-verify
+        if: steps.docker-builder.outcome == 'success'
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          builder: ${{ steps.docker-builder.outputs.name }}
+          source: .
+          files: ${{ runner.temp }}/pba-docker-bake.json
+          set: "*.cache-from=type=gha,version=2,scope=pba-docker-dependencies-v1-6cde8b1b0f73fc04d5423d8d-${{ runner.arch }},timeout=30s"
+      - name: Build production image
+        run: |-
+          for attempt in 1 2 3; do
+            docker buildx build --progress=plain --output=type=cacheonly --target 'production' 'test/fixtures/hosted-docker-cache' && exit 0
+            [ "$attempt" = 3 ] && exit 1
+            echo "command failed (attempt ${attempt}/3); retrying in 30s" >&2
+            sleep 30
+          done
+        if: steps.docker-builder.outcome != 'success'
+      - name: Build sidecar image
+        run: |-
+          for attempt in 1 2 3; do
+            docker buildx build --progress=plain --output=type=cacheonly --target 'sidecar' 'test/fixtures/hosted-docker-cache' && exit 0
+            [ "$attempt" = 3 ] && exit 1
+            echo "command failed (attempt ${attempt}/3); retrying in 30s" >&2
+            sleep 30
+          done
+        if: steps.docker-builder.outcome != 'success'
+      - name: Run BuildKit verification
+        run: docker buildx build --progress=plain --output=type=cacheonly --target 'ci-verification' --no-cache-filter 'ci-verification' 'test/fixtures/hosted-docker-cache'
+        if: steps.docker-builder.outcome != 'success'
+      - name: Save Docker dependency layers
+        if: success() && steps.docker-cache-verify.outcome == 'success' && github.event_name == 'push' && github.ref_type == 'branch' && github.ref_protected
+        continue-on-error: true
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_SUMMARY: "false"
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          builder: ${{ steps.docker-builder.outputs.name }}
+          context: test/fixtures/hosted-docker-cache
+          target: base
+          outputs: type=cacheonly
+          cache-to: type=gha,version=2,scope=pba-docker-dependencies-v1-6cde8b1b0f73fc04d5423d8d-${{ runner.arch }},mode=max,timeout=1m,ignore-error=true
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
