@@ -7,31 +7,22 @@ permissions: {}
 
 jobs:
   prepare:
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-slim
     timeout-minutes: 2
     permissions:
       contents: read
       attestations: read
     outputs:
-      pba_ref: ${{ steps.pin.outputs.sha }}
-      digest: ${{ steps.evidence.outputs.digest }}
       verified_tree: ${{ steps.evidence.outputs.verified_tree }}
     steps:
-      - name: Pin the interpreter to this reusable workflow
-        id: pin
-        shell: bash
-        env:
-          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: |
-          [[ "$PBA_WORKFLOW_SHA" =~ ^[a-f0-9]{40}$ ]]
-          printf 'sha=%s\n' "$PBA_WORKFLOW_SHA" >> "$GITHUB_OUTPUT"
       - name: Check out the pinned evidence tool
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         id: receipt_tool
         continue-on-error: true
         with:
           repository: ${{ job.workflow_repository }}
-          ref: ${{ steps.pin.outputs.sha }}
+          ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Resolve the PR receipt from the exact event head
         if: steps.receipt_tool.outcome == 'success'
@@ -39,19 +30,19 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-          PBA_WORKFLOW_SHA: ${{ steps.pin.outputs.sha }}
+          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: node .github/scripts/pr-ci-evidence.mjs
 
   pipeline:
     needs: prepare
     if: >-
-      !cancelled() && needs.prepare.outputs.pba_ref != '' &&
+      !cancelled() &&
       (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     permissions:
       contents: read
     uses: ./.github/workflows/pipeline.yml
     with:
-      pba_ref: ${{ needs.prepare.outputs.pba_ref }}
+      use_workflow_pin: true
       verified_pr_tree: ${{ needs.prepare.outputs.verified_tree }}
 
   verify:
@@ -67,12 +58,11 @@ jobs:
         run: test "$PIPELINE_RESULT" = success
 
   attest:
-    needs: [prepare, pipeline]
+    needs: pipeline
     if: >-
       github.event_name == 'pull_request' &&
       needs.pipeline.result == 'success' &&
-      needs.pipeline.outputs.can_attest_pr == 'true' &&
-      needs.prepare.outputs.digest != ''
+      needs.pipeline.outputs.pr_receipt != ''
     runs-on: ubuntu-slim
     timeout-minutes: 2
     permissions:
@@ -84,7 +74,7 @@ jobs:
         continue-on-error: true
         with:
           subject-name: pipelinebyalex-pr-ci
-          subject-digest: ${{ needs.prepare.outputs.digest }}
+          subject-digest: ${{ needs.pipeline.outputs.pr_receipt }}
           predicate-type: https://github.com/AGY-LLC/PipelineByAlex/ci/pr-tree/v1
           predicate: '{}'
           create-storage-record: false

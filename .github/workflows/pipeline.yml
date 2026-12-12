@@ -21,14 +21,18 @@ on:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
         default: false
+      use_workflow_pin:
+        description: Run the interpreter from this reusable workflow's own commit.
+        type: boolean
+        default: false
       verified_pr_tree:
         description: Matching checkout tree verified by the signed PR evidence workflow.
         type: string
         default: ''
     outputs:
-      can_attest_pr:
-        description: The PR targets a branch with components eligible for reuse.
-        value: ${{ jobs.plan.outputs.can_attest_pr }}
+      pr_receipt:
+        description: Digest of this PR's tested source and base for attestation after CI passes.
+        value: ${{ jobs.plan.outputs.pr_receipt }}
     secrets:
       PBA_READ_TOKEN:
         description: Optional token for a private PipelineByAlex repository.
@@ -57,7 +61,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
-      can_attest_pr: ${{ steps.p.outputs.can_attest_pr }}
+      pr_receipt: ${{ steps.pr_receipt.outputs.digest }}
       components: ${{ steps.p.outputs.components }}
       gates: ${{ steps.p.outputs.gates }}
       deploy_enabled: ${{ steps.p.outputs.deploy_enabled }}
@@ -77,11 +81,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Validate the reusable workflow commit
+        if: inputs.use_workflow_pin
+        shell: bash
+        env:
+          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[[ "$PBA_WORKFLOW_SHA" =~ ^[a-f0-9]{40}$ ]]'
+
       - name: Checkout pba interpreter
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           repository: AGY-LLC/pipelinebyalex
-          ref: ${{ inputs.pba_ref }}
+          ref: ${{ inputs.use_workflow_pin && job.workflow_sha || inputs.pba_ref }}
           path: .pba-tool
           persist-credentials: false
           # Public central repo / same-repo self-test: github.token works.
@@ -114,7 +125,7 @@ jobs:
           PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
           BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          PBA_VERIFIED_PR_TREE: ${{ inputs.verified_pr_tree }}
+          PBA_VERIFIED_PR_TREE: ${{ inputs.use_workflow_pin && inputs.verified_pr_tree || '' }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == merge_group && ! "$MERGE_GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
@@ -130,6 +141,15 @@ jobs:
             --ref "$GITHUB_REF" \
             --event "$GITHUB_EVENT_NAME" \
             --base-ref "$BASE_REF"
+
+      - name: Compute the attestation subject for this PR
+        if: inputs.use_workflow_pin && steps.p.outputs.can_attest_pr == 'true'
+        id: pr_receipt
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: node .pba-tool/.github/scripts/pr-ci-evidence.mjs
 
   # ── test: one job per component, fanned out from the plan ────────────────
   test:
