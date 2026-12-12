@@ -128,6 +128,173 @@ The app repo must contain whatever the scripts call — `pnpm test`,
 `pnpm run typecheck`, a `Dockerfile` for docker components, `prisma` scripts for
 migrate targets, etc.
 
+### Choose a runner for a check
+
+Set `runner` on a component or gate to choose where it runs. Other checks
+inherit `defaults.runner`. This example sends the script suites to the shared
+PBA CI pool.
+
+```yaml
+gates:
+  script-suites:
+    type: command
+    setup: node
+    run: pnpm run test:scripts
+    runner: [self-hosted, Linux, X64, pba-ci]
+```
+
+The runner group must grant access to the repository and the workflow that
+defines the job. Use a scoped pilot to measure queue time and test duration.
+GitHub queues jobs until a matching runner is available. Workflows that
+require hosted fallback must route it explicitly. Node checks on the shared
+pool use a runner-local pnpm store and install pnpm in their own job directory.
+Docker tests run the image ID built by that job.
+
+For multiple runner agents on one machine, check host-port usage before
+routing jobs to that pool. Jobs that publish the same port, such as the
+PostgreSQL service on port 5432, need separate hosts or serial execution.
+
+### Verify a Docker build without loading images
+
+If a Python component only uses its Docker images for CI, set
+`docker.verify` to a Dockerfile stage that runs the suite. For example:
+
+```yaml
+docker:
+  targets: [production]
+  verify: ci-verification
+```
+
+PBA builds the configured targets with BuildKit's cache-only output. It
+runs the verification stage with that stage's cache disabled, so the test
+command executes on every run. The `docker.test` option runs a suite in a
+loaded image. Deployment builds its release image separately.
+
+### Run short source checks in one job
+
+For the reusable pipeline, pass `shared_checkout_gates` as a JSON list of
+command gate IDs under the caller job's `with` inputs.
+
+```yaml
+shared_checkout_gates: '["repository-files", "secret-scan"]'
+```
+
+Use checks that read the checkout, have `setup: none`, use the same runner,
+and have no bound GitHub Environment. Each applicable check gets its own
+shell and log section. The job checks out full history if any selected
+check needs it. Every check runs and the job fails if any check fails.
+
+### Reuse completed merge-queue checks on staging
+
+Repositories that use a merge queue can reuse revision-only checks when GitHub
+pushes the same verified commit to staging. Add the checks to
+`ci.reuse_merge_group.components` and `ci.reuse_merge_group.gates` by ID. Gates
+that read a deployed environment or depend on the push event belong in the
+staging run.
+
+In your CI caller, add a separate `ubuntu-slim` job with `actions: read` for
+a staging push. Call `AGY-LLC/pipelinebyalex/.github/actions/verify-merge-group`
+in that job. Pin the action, the reusable pipeline, and their `pba_ref` inputs
+to the same commit. Pass the action's `run_id` output to the reusable pipeline
+as `verified_merge_group_run`. Let the CI call run when the evidence job is
+skipped or fails, and pass an empty input in those cases.
+
+The action requires a successful `ci / verify` from the same workflow,
+repository, staging queue, base commit, head commit, and pipeline revision.
+Unavailable evidence triggers full CI. The staging run still records its own
+`ci / verify` before the existing deployment job. Pull requests, merge
+groups, and main pushes run all their configured checks.
+
+A command gate that reads lockfiles can use `setup: node`, `install: false`,
+and `cache: false` to set up Node and pnpm without restoring a package store.
+
+### Automatic GitHub-hosted fallback
+
+CI-only callers can use `.github/workflows/ci-with-runner-fallback.yml`.
+Keep the caller job ID `ci` so the aggregate check stays `ci / verify`.
+Set the caller's CI job permissions to `actions: write` and `contents: read`.
+The routing job needs the write permission to dispatch and cancel its own
+attempt. The test workflows run with read access.
+
+Add a `workflow_dispatch` string input named `pba_laptop_context` to
+the repository's `.github/workflows/ci.yml`. On a bot dispatch, call
+`pipeline.yml` as a job named `pba-pool` with `runner_mode: pool-only`
+and the dispatch input as `dispatched_context`. Pin the two workflows
+and their `pba_ref` inputs to the same commit. Keep ordinary checks and
+deploy jobs on their normal events, and put the attempt in its own
+concurrency group.
+
+Set `dispatch_ref` to a branch with that entry point. The attempt checks
+out the original CI commit, including a synthetic PR merge commit. Only
+portable checks explicitly labeled `pba-ci` enter the laptop pool.
+Use a GitHub-hosted Ubuntu default runner for the fallback. Choose checks
+with no GitHub Environment, database service, or dependency on the event
+payload. Fork PRs use GitHub-hosted checks.
+
+To keep a check's hosted runner while offering it to the laptop, add its
+ID under `ci.laptop_pool.gates` or `ci.laptop_pool.components`. The configured
+runner runs the check in ordinary CI and when the managed attempt falls back.
+This also lets a repository use managed laptop checks for pull requests and
+the standard hosted pipeline for branch pushes with deployment.
+
+```yaml
+gates:
+  app-unit:
+    type: command
+    dir: app
+    setup: node
+    runner: ubuntu-24.04-arm
+    run: pnpm test
+
+ci:
+  laptop_pool:
+    gates: [app-unit]
+    runner_labels:
+      app-unit: laptop-slot-2
+```
+
+Use the optional `runner_labels` mapping to assign selected checks to
+specific slots. Each label is required in addition to the pool labels in
+laptop CI. Ordinary CI and hosted fallback use their configured runner.
+
+When selected Node command gates use the same slot, list them under
+`ci.laptop_pool.shared_checkout_gates` to run their scripts in one laptop
+job. Use gates that can share a checkout and Node setup. Each gate runs in
+its own shell and any failed gate fails the job. Hosted fallback runs the
+individual gates on their configured runners.
+
+Use `shared_checkout_with_component` to run Node command gates in the same
+laptop job as a Node component. Select the component and gates in the laptop
+pool and give them the same runner label. The job runs the component first and
+reports each gate's result in its own log group. Hosted fallback schedules
+the original jobs independently.
+
+```yaml
+ci:
+  laptop_pool:
+    components: [app]
+    gates: [app-unit]
+    runner_labels:
+      app: laptop-slot-2
+      app-unit: laptop-slot-2
+    shared_checkout_with_component:
+      app: [app-unit]
+```
+
+The workflow starts ordinary hosted checks while waiting for the laptop.
+It cancels unavailable attempts and runs the selected checks on GitHub.
+A failed check command on the laptop fails CI. The wrapper performs
+verification, and the caller can gate deployment on its aggregate result.
+
+If the selected checks can queue behind one another, set `laptop_slots`
+to the number of distinct laptop runners that must start work within the
+pickup window. Additional checks can then wait for a slot within the same
+completion deadline. The default requires every selected check to get a
+runner during pickup.
+
+Pass `shared_checkout_gates` to apply the same grouping to hosted checks
+and to jobs that fall back to GitHub. Laptop checks run individually.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*

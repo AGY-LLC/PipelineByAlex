@@ -11,13 +11,14 @@ import { z } from "zod";
 
 const branchName = z.string().min(1);
 const envMap = z.record(z.string(), z.string());
+const runnerSchema = z.union([z.string(), z.array(z.string())]);
 
 // ---- defaults -------------------------------------------------------------
 
 export const defaultsSchema = z
   .object({
     // Default GitHub-hosted (or self-hosted label array) runner for every job.
-    runner: z.union([z.string(), z.array(z.string())]).default("ubuntu-latest"),
+    runner: runnerSchema.default("ubuntu-latest"),
     // Node major version used by node components / setup-node.
     node: z.union([z.number(), z.string()]).default(22),
     // pnpm version passed to pnpm/action-setup. Omit to let action-setup read
@@ -49,10 +50,16 @@ export const dockerSchema = z
     targets: z.array(z.string()).default(["production"]),
     // The image target to run as the test suite (docker run --rm img:<t>).
     test: z.string().optional(),
+    // A stage that runs the tests during the build instead of loading an image.
+    verify: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/).optional(),
     // Build context directory (defaults to the component dir).
     context: z.string().optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ test, verify, targets }) => !verify || (!test && !targets.includes(verify)), {
+    path: ["verify"],
+    message: "Use a separate verification stage without docker.test",
+  });
 
 export const componentSchema = z
   .object({
@@ -69,7 +76,7 @@ export const componentSchema = z
     python: z.string().optional(),
     docker: dockerSchema.optional(),
     // Override the global runner for just this component.
-    runner: z.union([z.string(), z.array(z.string())]).optional(),
+    runner: runnerSchema.optional(),
     // Postgres service container for tests that need a DB.
     services: z
       .object({
@@ -91,6 +98,7 @@ export const gateSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("pnpm-audit"),
+      runner: runnerSchema.optional(),
       level: z.enum(["low", "moderate", "high", "critical"]).default("high"),
       dirs: z.array(z.string()).min(1),
     })
@@ -98,6 +106,7 @@ export const gateSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("prisma-drift"),
+      runner: runnerSchema.optional(),
       dir: z.string().min(1),
     })
     .strict(),
@@ -106,11 +115,14 @@ export const gateSchema = z.discriminatedUnion("type", [
   z
     .object({
       type: z.literal("command"),
+      runner: runnerSchema.optional(),
       name: z.string().optional(),
       dir: z.string().default("."),
       // What toolchain to set up before running. `node` also installs deps.
       setup: z.enum(["node", "python", "none"]).default("none"),
       install: z.boolean().default(true),
+      // A Node command that reads only lockfiles can skip the pnpm store cache.
+      cache: z.boolean().optional(),
       // Extra workspace dirs to `pnpm install` before running (node only).
       // Use when a check spans multiple workspaces — e.g. a license manifest
       // generated from BOTH server and app dependency closures. When set, this
@@ -136,6 +148,11 @@ export const gateSchema = z.discriminatedUnion("type", [
 
 // ---- ci triggers ----------------------------------------------------------
 
+const ciJobSelectionSchema = z.object({
+  components: z.array(z.string()).default([]),
+  gates: z.array(z.string()).default([]),
+}).strict();
+
 export const ciSchema = z
   .object({
     push: z.array(branchName).default([]),
@@ -144,6 +161,16 @@ export const ciSchema = z
     tags: z.array(z.string()).default([]),
     // Cancel superseded in-flight runs on the same ref.
     cancelInProgress: z.boolean().default(true),
+    // Checks that depend only on the revision and can use a successful
+    // staging merge-group run as evidence.
+    reuse_merge_group: ciJobSelectionSchema.optional(),
+    // Managed CI may run these checks on the laptop. The configured runner
+    // still supplies ordinary CI and the hosted fallback.
+    laptop_pool: ciJobSelectionSchema.extend({
+      runner_labels: z.record(z.string(), z.string().min(1)).optional(),
+      shared_checkout_gates: z.array(z.string()).min(2).optional(),
+      shared_checkout_with_component: z.record(z.string(), z.array(z.string()).min(1)).optional(),
+    }).optional(),
   })
   .strict();
 
@@ -264,7 +291,7 @@ export const smokeSuiteSchema = z
   .object({
     // Runner labels. Self-hosted by default — a deployed-app device suite needs
     // a real machine (simulator/emulator), not a GitHub-hosted runner.
-    runner: z.union([z.string(), z.array(z.string())]).default(["self-hosted"]),
+    runner: runnerSchema.default(["self-hosted"]),
     dir: z.string().default("."),
     // Toolchain to set up before the run. `node` also installs deps in `dir`.
     setup: z.enum(["node", "python", "none"]).default("none"),
@@ -317,6 +344,11 @@ export const configSchema = z
 
 export type Config = z.infer<typeof configSchema>;
 export type Defaults = z.infer<typeof defaultsSchema>;
+
+export function usesPbaRunnerPool(runner: Defaults["runner"]): boolean {
+  return Array.isArray(runner) ? runner.includes("pba-ci") : runner === "pba-ci";
+}
+
 export type Component = z.infer<typeof componentSchema>;
 export type Gate = z.infer<typeof gateSchema>;
 export type Target = z.infer<typeof targetSchema>;
@@ -376,6 +408,62 @@ export function parseConfig(raw: unknown): ParseResult {
   const gateIds = new Set(Object.keys(config.gates));
   const targetIds = new Set(Object.keys(config.targets));
   const ciJobIds = new Set([...componentIds, ...gateIds]);
+  for (const selection of ["reuse_merge_group", "laptop_pool"] as const) {
+    for (const [kind, defined] of [["components", componentIds], ["gates", gateIds]] as const) {
+      for (const id of config.ci[selection]?.[kind] ?? []) {
+        if (!defined.has(id)) {
+          issues.push({
+            path: `ci.${selection}.${kind}`,
+            message: `"${id}" is not a defined entry in ${kind}`,
+            severity: "error",
+          });
+        }
+      }
+    }
+  }
+
+  const laptopPool = config.ci.laptop_pool;
+  if (laptopPool?.runner_labels) {
+    const selectedJobs = new Set([...laptopPool.components, ...laptopPool.gates]);
+    for (const id of Object.keys(laptopPool.runner_labels)) {
+      if (!selectedJobs.has(id)) {
+        issues.push({
+          path: `ci.laptop_pool.runner_labels.${id}`,
+          message: `"${id}" must be selected in the laptop pool`,
+          severity: "error",
+        });
+      }
+    }
+  }
+
+  for (const id of laptopPool?.shared_checkout_gates ?? []) {
+    if (!laptopPool?.gates.includes(id)) {
+      issues.push({
+        path: "ci.laptop_pool.shared_checkout_gates",
+        message: `"${id}" must be selected as a gate in the laptop pool`,
+        severity: "error",
+      });
+    }
+  }
+
+  const sharedLaptopGates = new Set(laptopPool?.shared_checkout_gates);
+  for (const [componentId, gates] of Object.entries(laptopPool?.shared_checkout_with_component ?? {})) {
+    const path = `ci.laptop_pool.shared_checkout_with_component.${componentId}`;
+    const component = Object.hasOwn(config.components, componentId) ? config.components[componentId] : undefined;
+    if (!laptopPool?.components.includes(componentId) || component?.language !== "node" || component.services?.postgres) {
+      issues.push({ path, message: "Select a Node component in the laptop pool without a database service", severity: "error" });
+    }
+    for (const id of gates) {
+      const gate = Object.hasOwn(config.gates, id) ? config.gates[id] : undefined;
+      if (!laptopPool?.gates.includes(id) || gate?.type !== "command" || gate.setup !== "node" || gate.environment) {
+        issues.push({ path, message: `"${id}" must be a Node command gate selected in the laptop pool without an environment`, severity: "error" });
+      }
+      if (sharedLaptopGates.has(id)) {
+        issues.push({ path, message: `"${id}" already shares a checkout`, severity: "error" });
+      }
+      sharedLaptopGates.add(id);
+    }
+  }
 
   // Deploy chains: every needs_ci must be a real CI job; every order entry a
   // real target; vercel git-integration in an order is a no-op gate (warn).
