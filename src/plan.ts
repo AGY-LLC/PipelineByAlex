@@ -1,5 +1,7 @@
 import type { Component, Config, Gate, SmokeSuite, Target } from "./schema.js";
 
+import { isAbsolute, relative, sep } from "node:path";
+
 // ---------------------------------------------------------------------------
 // `pba plan` — the runtime interpreter.
 //
@@ -60,6 +62,8 @@ export interface Plan {
 
 const SH = "set -euo pipefail";
 const VERCEL_CLI_VERSION = "55.0.0";
+const INSTALL_VERCEL = `npm install --global vercel@${VERCEL_CLI_VERSION}`;
+const INSTALL_MIGRATION_DEPS = "pnpm install --frozen-lockfile";
 
 /** The pnpm version to pin in action-setup, or "" to let it read packageManager. */
 function pnpmVersion(config: Config): string {
@@ -317,6 +321,7 @@ function flyScript(t: Extract<Target, { type: "fly" }>): string {
 function vercelScript(
   t: Extract<Target, { type: "vercel" }>,
   phase: "full" | "before-build" | "after-build" = "full",
+  installDependencies = true,
 ): string {
   if (t.mode === "git-integration") {
     const lines = [`echo "▶ Vercel (git-integration — not gated by this job)"`];
@@ -333,7 +338,8 @@ function vercelScript(
   const inner = [cd(t.dir)];
   const lines: string[] = [];
   if (phase !== "after-build") {
-    lines.push(`echo "▶ Deploy to Vercel"`, `npm install --global vercel@${VERCEL_CLI_VERSION}`);
+    lines.push(`echo "▶ Deploy to Vercel"`);
+    if (installDependencies) lines.push(INSTALL_VERCEL);
     inner.push(`vercel pull --yes --environment=${target} --token=$VERCEL_TOKEN`);
   }
   if (phase === "full") inner.push(`vercel build ${flag}--token=$VERCEL_TOKEN`);
@@ -344,9 +350,10 @@ function vercelScript(
   return [...lines, `( ${inner.join(" && ")} )`].join("\n");
 }
 
-function migrateScript(t: Extract<Target, { type: "prisma-migrate" }>): string {
+function migrateScript(t: Extract<Target, { type: "prisma-migrate" }>, installDependencies = true): string {
   // DATABASE_URL / DIRECT_URL come from the bound GitHub Environment's secrets.
-  const inner = [cd(t.dir), "pnpm install --frozen-lockfile"];
+  const inner = [cd(t.dir)];
+  if (installDependencies) inner.push(INSTALL_MIGRATION_DEPS);
   if (t.render_sql) {
     // Print the pending migration SQL before applying, for an auditable record
     // in the job log. Replays migrations against the shadow DB the deploy job
@@ -370,25 +377,45 @@ function easScript(t: Extract<Target, { type: "eas" }>): string {
   return [`echo "▶ EAS build (${t.platform}, ${t.profile})"`, `( ${inner.join(" && ")} )`].join("\n");
 }
 
-function targetScript(t: Target): string {
+function targetScript(t: Target, installDependencies: boolean): string {
   switch (t.type) {
     case "fly":
       return flyScript(t);
     case "vercel":
-      return vercelScript(t);
+      return vercelScript(t, "full", installDependencies);
     case "prisma-migrate":
-      return migrateScript(t);
+      return migrateScript(t, installDependencies);
     case "eas":
       return easScript(t);
   }
 }
 
+function overlapsDirectory(left: string, right: string): boolean {
+  return [relative(left, right), relative(right, left)].some((path) =>
+    path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path),
+  );
+}
+
+function deployDependencyInstalls(config: Config, order: string[], flyDir: string): string[] {
+  const commands = new Set<string>();
+  for (const id of order) {
+    const target = config.targets[id];
+    if (target?.type === "prisma-migrate") {
+      // A package install must not change files under Fly's build context.
+      if (overlapsDirectory(flyDir, target.dir)) return [];
+      commands.add(`( ${cd(target.dir)} && ${INSTALL_MIGRATION_DEPS} )`);
+    }
+    if (target?.type === "vercel" && target.mode === "cli") commands.add(INSTALL_VERCEL);
+  }
+  return [...commands];
+}
+
 function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): DeployPlan {
   // Find the push branch whose ref matches (deploy is push-driven in v1).
-  let matched: { branch: string; order: string[] } | null = null;
+  let matched: Config["deploy"][string] | undefined;
   for (const [branch, dep] of Object.entries(config.deploy)) {
     if (dep.on === "push" && ref === `refs/heads/${branch}`) {
-      matched = { branch, order: dep.order };
+      matched = dep;
       break;
     }
   }
@@ -399,6 +426,18 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
   let environment = "";
   let needs_db = false;
   const parts: string[] = [SH];
+  const leadingTarget = config.targets[matched.order[0]!];
+  const installs = matched.prepare_dependencies && leadingTarget?.type === "fly"
+    ? deployDependencyInstalls(config, matched.order, leadingTarget.dir) : [];
+  const prepareDependencies = installs.length > 0;
+  if (prepareDependencies) {
+    parts.push(
+      'echo "▶ Prepare deployment dependencies"',
+      `( ${installs.join(" && ")} ) &`,
+      "deploy_install_pid=$!",
+      `trap 'wait "$deploy_install_pid" || true' EXIT`,
+    );
+  }
   const split = opts.nisatsuStagingSentry === true && opts.event === "push" &&
     opts.repository?.toLowerCase() === "agy-llc/nisatsu" && ref === "refs/heads/staging";
   const sentryTarget = config.targets["web-staging"];
@@ -412,7 +451,7 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
     throw new Error("Nisatsu Sentry CI requires a final web-staging CLI target at repo root");
   }
   let afterSentryBuild: string | undefined;
-  for (const name of matched.order) {
+  for (const [index, name] of matched.order.entries()) {
     const target = config.targets[name];
     if (!target) continue;
     if (target.type === "prisma-migrate") needs_db = true;
@@ -420,10 +459,14 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
       environment = target.environment;
     }
     if (split && name === "web-staging" && target.type === "vercel") {
-      parts.push(vercelScript(target, "before-build"));
+      parts.push(vercelScript(target, "before-build", !prepareDependencies));
       afterSentryBuild = [SH, vercelScript(target, "after-build")].join("\n");
     } else {
-      parts.push(targetScript(target));
+      parts.push(targetScript(target, !prepareDependencies));
+    }
+    // The leading Fly script includes its health check. Joining here gates every later target.
+    if (prepareDependencies && index === 0) {
+      parts.push('wait "$deploy_install_pid"', "trap - EXIT", 'echo "▶ Deployment dependencies ready"');
     }
   }
   if (split && environment !== "staging") {
