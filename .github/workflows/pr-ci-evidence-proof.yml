@@ -17,7 +17,7 @@ jobs:
       contents: read
       attestations: write
       id-token: write
-    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml@66f54b7a62adf33a884dd8b90bca187f16c6e33c
+    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml@1f9ab74c656b1e2a1ba379bf5e13cacabced92a4
 
   evidence-proof:
     name: CI evidence proof
@@ -45,7 +45,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-          PBA_WORKFLOW_SHA: 66f54b7a62adf33a884dd8b90bca187f16c6e33c
+          PBA_WORKFLOW_SHA: 1f9ab74c656b1e2a1ba379bf5e13cacabced92a4
         run: |
           node --input-type=module <<'JS'
           import assert from "node:assert/strict";
