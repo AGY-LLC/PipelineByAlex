@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import { parse } from "yaml";
 import { buildPlan } from "../src/plan.js";
 import { selectRunnerJobs } from "../src/runner-mode.js";
 import { parseConfig } from "../src/schema.js";
-import { shareGateCheckout } from "../src/shared-checkout.js";
+import { shareComponentCheckout, shareGateCheckout } from "../src/shared-checkout.js";
 
 function fixture() {
   const { config, issues } = parseConfig({
@@ -103,4 +107,154 @@ test("laptop Node gates share one checkout while hosted fallback runs them indiv
     ci: { laptop_pool: { ...raw.ci.laptop_pool, shared_checkout_gates: ["bundle", "unknown"] } },
   });
   assert.equal(unselected.issues[0]?.path, "ci.laptop_pool.shared_checkout_gates");
+});
+
+const componentRaw = {
+  version: 1,
+  ci: {
+    laptop_pool: {
+      components: ["app"],
+      gates: ["app-unit"],
+      runner_labels: { app: "slot-two", "app-unit": "slot-two" },
+      shared_checkout_with_component: { app: ["app-unit"] },
+    },
+  },
+  components: {
+    app: {
+      dir: "app",
+      language: "node",
+      steps: ["install", "typecheck", "lint", "test"],
+      env: { test: { PBA_TEST_CHECK_PRIVATE: "component-only" } },
+    },
+  },
+  gates: {
+    "app-unit": {
+      dir: "app",
+      type: "command",
+      setup: "node",
+      full_history: true,
+      on: ["pull_request"],
+      run: [
+        'test -f node_modules/check',
+        'test -z "$DATABASE_URL" && test -z "$DIRECT_URL"',
+        'test "$SHADOW_DATABASE_URL" = "shadow-fixture"',
+        'test "$BASE_REF" = "staging"',
+        'test "$MERGE_GROUP_BASE_SHA" = "base-fixture"',
+        'test -z "${PBA_TEST_CHECK_PRIVATE:-}"',
+        'echo app-unit-ran',
+        'test "${FAIL_APP_UNIT:-0}" = 0',
+      ].join("\n"),
+    },
+    other: { type: "command", run: "true" },
+  },
+};
+
+function componentFixture() {
+  const { config, issues } = parseConfig(componentRaw);
+  assert.ok(config, JSON.stringify(issues));
+  return config;
+}
+
+test("an app component and its command gate share the checkout with their original environments", (t) => {
+  const config = componentFixture();
+  const plan = buildPlan(config, "refs/pull/1/merge", { event: "pull_request", baseRef: "staging" });
+  const laptop = selectRunnerJobs(plan, "pool-only", config.defaults.runner, config.ci.laptop_pool);
+  const grouped = shareComponentCheckout(config, laptop, "pool-only");
+  assert.deepEqual(grouped.gates.map(({ id }) => id), []);
+  assert.equal(grouped.components.length, 1);
+  const job = grouped.components[0]!;
+  assert.equal(job.id, "app");
+  assert.equal(job.fetch_depth, 0);
+  assert.deepEqual(job.runner, ["self-hosted", "Linux", "X64", "pba-ci", "slot-two"]);
+
+  const work = mkdtempSync(join(tmpdir(), "pba-shared-component-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  mkdirSync(join(work, "app"));
+  writeFileSync(join(work, "pnpm"), [
+    "#!/bin/bash",
+    "set -eu",
+    'case "$*" in',
+    '  "install --frozen-lockfile")',
+    '    if [ "$DATABASE_URL" = "component-fixture" ]; then mkdir -p node_modules; touch node_modules/check;',
+    '    else test -f node_modules/check; fi ;;',
+    '  "run typecheck") test -f node_modules/check; echo typecheck-ran ;;',
+    '  "run lint") echo lint-ran ;;',
+    '  "test") test "$PBA_TEST_CHECK_PRIVATE" = "component-only"; echo component-test-ran ;;',
+    '  *) exit 2 ;;',
+    'esac',
+  ].join("\n") + "\n", { mode: 0o755 });
+
+  const workflow = parse(readFileSync(".github/workflows/pipeline.yml", "utf8")) as {
+    jobs: {
+      test: { steps: Array<{ env?: Record<string, string>; run?: string; with?: Record<string, string> }> };
+      gates: { env: Record<string, string> };
+    };
+  };
+  const componentStep = workflow.jobs.test.steps.find((step) => step.env?.PBA_SCRIPT_B64);
+  assert.ok(componentStep?.run);
+  for (const key of ["SHADOW_DATABASE_URL", "BASE_REF", "MERGE_GROUP_BASE_SHA"]) {
+    assert.equal(componentStep.env?.[`PBA_GATE_${key}`], workflow.jobs.gates.env[key]);
+  }
+  assert.ok(workflow.jobs.test.steps.some((step) =>
+    step.with?.["fetch-depth"] === "${{ matrix.component.fetch_depth }}",
+  ));
+
+  const run = (failGate: boolean) => spawnSync("bash", ["-e", "-c", componentStep.run!], {
+    encoding: "utf8",
+    cwd: work,
+    env: {
+      PATH: [work, process.env.PATH].join(delimiter),
+      RUNNER_TEMP: work,
+      DATABASE_URL: "component-fixture",
+      DIRECT_URL: "component-direct-fixture",
+      PBA_GATE_SHADOW_DATABASE_URL: "shadow-fixture",
+      PBA_GATE_BASE_REF: "refs/heads/staging",
+      PBA_GATE_MERGE_GROUP_BASE_SHA: "base-fixture",
+      PBA_SCRIPT_B64: Buffer.from(job.script).toString("base64"),
+      FAIL_APP_UNIT: failGate ? "1" : "0",
+    },
+  });
+  const passed = run(false);
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /typecheck-ran[\s\S]*lint-ran[\s\S]*component-test-ran[\s\S]*app-unit-ran/);
+  const failed = run(true);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /app-unit failed/);
+});
+
+test("component grouping respects event filtering, hosted fallback, and the assigned runner", () => {
+  const config = componentFixture();
+  const plan = buildPlan(config, "refs/pull/1/merge", { event: "pull_request", baseRef: "staging" });
+  for (const mode of ["as-configured", "without-pool", "pool-on-hosted"]) {
+    const jobs = selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool);
+    assert.equal(shareComponentCheckout(config, jobs, mode), jobs);
+  }
+  const push = buildPlan(config, "refs/heads/staging", { event: "push" });
+  const laptopPush = selectRunnerJobs(push, "pool-only", config.defaults.runner, config.ci.laptop_pool);
+  assert.equal(shareComponentCheckout(config, laptopPush, "pool-only"), laptopPush);
+  const laptopPr = selectRunnerJobs(plan, "pool-only", config.defaults.runner, config.ci.laptop_pool);
+  assert.throws(() => shareComponentCheckout(config, {
+    ...laptopPr,
+    gates: [{ ...laptopPr.gates[0]!, runner: ["self-hosted", "pba-ci", "slot-one"] }],
+  }, "pool-only"), /same runner/);
+});
+
+test("component grouping rejects database services and duplicate or ineligible gates", () => {
+  const group = (gates: string[]) => ({
+    laptop_pool: { ...componentRaw.ci.laptop_pool, shared_checkout_with_component: { app: gates } },
+  });
+  const withDb = parseConfig({
+    ...componentRaw,
+    components: { app: { ...componentRaw.components.app, services: { postgres: true } } },
+  });
+  assert.match(withDb.issues[0]?.message ?? "", /without a database service/);
+  const withEnvironment = parseConfig({
+    ...componentRaw,
+    gates: { ...componentRaw.gates, "app-unit": { ...componentRaw.gates["app-unit"], environment: "staging" } },
+  });
+  assert.match(withEnvironment.issues[0]?.message ?? "", /without an environment/);
+  const repeated = parseConfig({ ...componentRaw, ci: group(["app-unit", "app-unit"]) });
+  assert.match(repeated.issues[0]?.message ?? "", /already shares a checkout/);
+  const unselected = parseConfig({ ...componentRaw, ci: group(["other"]) });
+  assert.match(unselected.issues[0]?.message ?? "", /selected in the laptop pool/);
 });

@@ -174,11 +174,14 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
+          fetch-depth: ${{ matrix.component.fetch_depth }}
           ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
           persist-credentials: false
       - name: Use runner-local pnpm store
         if: ${{ matrix.component.setup == 'node' && matrix.component.local_pnpm_store }}
-        run: printf 'npm_config_store_dir=%s\n' "$RUNNER_TOOL_CACHE/pba-pnpm-store" >> "$GITHUB_ENV"
+        run: &use_local_pnpm_store |
+          pba_store="$RUNNER_TOOL_CACHE/pba-pnpm-store"
+          printf '%s=%s\n' npm_config_store_dir "$pba_store" pnpm_config_store_dir "$pba_store" >> "$GITHUB_ENV"
       - name: Setup pnpm
         if: ${{ matrix.component.setup == 'node' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
@@ -234,6 +237,10 @@ jobs:
         # suite that stopped at `adb start-server` and still passed.
         env:
           PBA_SCRIPT_B64: ${{ matrix.component.script_b64 }}
+          # Shared gates receive the same event context as standalone gates.
+          PBA_GATE_SHADOW_DATABASE_URL: &gate_shadow_database_url postgresql://postgres:postgres@localhost:5432/shadow
+          PBA_GATE_BASE_REF: &gate_base_ref ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).base_ref || github.base_ref || github.event.merge_group.base_ref }}
+          PBA_GATE_MERGE_GROUP_BASE_SHA: &gate_merge_group_base_sha ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).base_sha || github.event.merge_group.base_sha }}
         run: |
           printf '%s' "$PBA_SCRIPT_B64" | base64 -d > "$RUNNER_TEMP/pba-component.sh"
           bash "$RUNNER_TEMP/pba-component.sh"
@@ -280,14 +287,14 @@ jobs:
           --health-cmd="pg_isready -U postgres" --health-interval=10s
           --health-timeout=5s --health-retries=5
     env:
-      SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shadow
+      SHADOW_DATABASE_URL: *gate_shadow_database_url
       # DATABASE_URL / DIRECT_URL resolve from the bound Environment when a gate
       # sets `environment` (else empty). The base ref and queue base SHA
       # let history-aware checks compare the candidate with its target.
       DATABASE_URL: ${{ inputs.runner_mode != 'pool-only' && secrets.DATABASE_URL || '' }}
       DIRECT_URL: ${{ inputs.runner_mode != 'pool-only' && secrets.DIRECT_URL || '' }}
-      BASE_REF: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).base_ref || github.base_ref || github.event.merge_group.base_ref }}
-      MERGE_GROUP_BASE_SHA: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).base_sha || github.event.merge_group.base_sha }}
+      BASE_REF: *gate_base_ref
+      MERGE_GROUP_BASE_SHA: *gate_merge_group_base_sha
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
@@ -301,7 +308,7 @@ jobs:
           persist-credentials: false
       - name: Use runner-local pnpm store
         if: ${{ matrix.gate.setup == 'node' && matrix.gate.local_pnpm_store }}
-        run: printf 'npm_config_store_dir=%s\n' "$RUNNER_TOOL_CACHE/pba-pnpm-store" >> "$GITHUB_ENV"
+        run: *use_local_pnpm_store
       - name: Setup pnpm
         if: ${{ matrix.gate.setup == 'node' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6

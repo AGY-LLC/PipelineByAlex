@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { hasErrors, type ValidationIssue } from "./schema.js";
 import { generateFiles, loadConfig } from "./generate.js";
 import { buildPlan } from "./plan.js";
-import { shareGateCheckout } from "./shared-checkout.js";
+import { shareComponentCheckout, shareGateCheckout } from "./shared-checkout.js";
 import { ciContext, selectRunnerJobs } from "./runner-mode.js";
 
 // ---------------------------------------------------------------------------
@@ -133,7 +133,9 @@ function cmdPlan(args: Args): void {
     verifiedMergeGroupRun: mode === "as-configured" ? process.env.PBA_VERIFIED_MERGE_GROUP_RUN : undefined,
     managedLaptopAttempt: mode === "pool-only",
   });
-  const selection = selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool);
+  const selection = shareComponentCheckout(
+    config, selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool), mode,
+  );
   const gates = shareGateCheckout(config, selection.gates, process.env.PBA_SHARED_CHECKOUT_GATES, mode);
   writeOutputs({
     components: JSON.stringify(encodeScripts(selection.components)),
