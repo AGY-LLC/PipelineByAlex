@@ -44,8 +44,11 @@ test("a passing PR and an identical queue tree use the same GitHub-verified rece
     assert.deepEqual(args.slice(0, 2), ["attestation", "verify"]);
     const digest = "sha256:" + createHash("sha256").update(readFileSync(args[2]!)).digest("hex");
     assert.equal(digest, issued.digest);
-    assert.ok(args.includes("AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml"));
-    assert.ok(args.includes(pipeline));
+    assert.deepEqual(args.slice(5, 9), [
+      "--cert-identity-regex",
+      String.raw`^https://github\.com/(?i:AGY-LLC/PipelineByAlex)/\.github/workflows/pipeline-pr-ci-reuse\.yml@` + pipeline + "$",
+      "--signer-digest", pipeline,
+    ]);
     assert.ok(args.includes("refs/pull/12/merge"));
     assert.ok(args.includes("--deny-self-hosted-runners"));
     assert.ok(args.includes(predicateType));
