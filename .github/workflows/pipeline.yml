@@ -21,6 +21,10 @@ on:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
         default: false
+      verified_merge_group_run:
+        description: Successful exact-revision staging run from the verify-merge-group action.
+        type: string
+        default: ''
     secrets:
       PBA_READ_TOKEN:
         description: Optional token for a private PipelineByAlex repository.
@@ -105,6 +109,7 @@ jobs:
           PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
           BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PBA_VERIFIED_MERGE_GROUP_RUN: ${{ inputs.verified_merge_group_run }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == merge_group && ! "$MERGE_GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then

@@ -37,6 +37,7 @@ export interface PlanOptions {
   suite?: string; // run only this smoke suite (empty = all)
   repository?: string;
   nisatsuStagingSentry?: boolean;
+  verifiedMergeGroupRun?: string;
 }
 
 export interface DeployPlan {
@@ -467,5 +468,18 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     .filter(([id]) => !opts.suite || id === opts.suite)
     .map(([id, suite]) => smokeEntry(id, suite, config));
   const deploy = buildDeployPlan(config, ref, opts);
-  return { components, gates, smoke, deploy };
+  const plan: Plan = { components, gates, smoke, deploy };
+  const reuse = config.ci.reuse_merge_group;
+  if (!reuse || opts.event !== "push" || ref !== "refs/heads/staging" ||
+      !/^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "")) {
+    return plan;
+  }
+  return {
+    ...plan,
+    components: components.filter(({ id }) => !reuse.components.includes(id)),
+    gates: gates.filter(({ id, environment }) =>
+      environment !== "" || !reuse.gates.includes(id) ||
+      !gateApplies(config.gates[id]!, "pull_request", "staging"),
+    ),
+  };
 }
