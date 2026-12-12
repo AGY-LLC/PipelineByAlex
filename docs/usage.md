@@ -128,16 +128,6 @@ The app repo must contain whatever the scripts call — `pnpm test`,
 `pnpm run typecheck`, a `Dockerfile` for docker components, `prisma` scripts for
 migrate targets, etc.
 
-### Prepare dependencies during a Fly deploy
-
-Set `prepare_dependencies: true` in a reusable workflow’s `deploy.<branch>`
-entry if its chain starts with a Fly target. The deploy job installs the
-selected Prisma workspaces’ dependencies and the pinned Vercel CLI while
-Fly deploys. The job waits for the Fly target and the install before it
-runs migrations or deploys the rest of the chain. Use separate directories
-for Fly’s build context and the Prisma workspaces. The Prisma install scripts
-must be able to run before the Fly service becomes healthy.
-
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*
@@ -157,6 +147,16 @@ Before the first deploy run, make sure this repo can see the secrets *its*
   `test` + `gates` are green (a red check blocks it).
 - The `plan` job log prints the matrices derived from `pba.yml` — the quickest
   way to confirm the interpreter read the config correctly.
+
+### Prepare dependencies during a Fly deploy
+
+Set `prepare_dependencies: true` in a reusable workflow’s `deploy.<branch>`
+entry if its chain starts with a Fly target. The deploy job installs the
+selected Prisma workspaces’ dependencies and the pinned Vercel CLI while
+Fly deploys. The job waits for the Fly target and the install before it
+runs migrations or deploys the rest of the chain. Use separate directories
+for Fly’s build context and the Prisma workspaces. The Prisma install scripts
+must be able to run before the Fly service becomes healthy.
 
 ---
 

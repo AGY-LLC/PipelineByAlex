@@ -1,5 +1,6 @@
-import { isAbsolute, relative, sep } from "node:path";
 import type { Component, Config, Gate, SmokeSuite, Target } from "./schema.js";
+
+import { isAbsolute, relative, sep } from "node:path";
 
 // ---------------------------------------------------------------------------
 // `pba plan` — the runtime interpreter.
