@@ -179,7 +179,9 @@ jobs:
           persist-credentials: false
       - name: Use runner-local pnpm store
         if: ${{ matrix.component.setup == 'node' && matrix.component.local_pnpm_store }}
-        run: printf 'npm_config_store_dir=%s\n' "$RUNNER_TOOL_CACHE/pba-pnpm-store" >> "$GITHUB_ENV"
+        run: &use_local_pnpm_store |
+          pba_store="$RUNNER_TOOL_CACHE/pba-pnpm-store"
+          printf '%s=%s\n' npm_config_store_dir "$pba_store" pnpm_config_store_dir "$pba_store" >> "$GITHUB_ENV"
       - name: Setup pnpm
         if: ${{ matrix.component.setup == 'node' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
@@ -265,7 +267,7 @@ jobs:
           persist-credentials: false
       - name: Use runner-local pnpm store
         if: ${{ matrix.gate.setup == 'node' && matrix.gate.local_pnpm_store }}
-        run: printf 'npm_config_store_dir=%s\n' "$RUNNER_TOOL_CACHE/pba-pnpm-store" >> "$GITHUB_ENV"
+        run: *use_local_pnpm_store
       - name: Setup pnpm
         if: ${{ matrix.gate.setup == 'node' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
