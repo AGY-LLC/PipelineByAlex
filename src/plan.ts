@@ -301,10 +301,11 @@ function smokeEntry(id: string, suite: SmokeSuite, config: Config): MatrixEntry 
 // ---- deploy scripts -------------------------------------------------------
 
 function flyScript(t: Extract<Target, { type: "fly" }>): string {
+  const dnsFlag = t.dns_checks === false ? " --dns-checks=false" : "";
   const lines = [
     `echo "▶ Deploy ${t.app} to Fly"`,
     `docker run --rm -e FLY_API_TOKEN -v "$PWD:/workspace" -w "/workspace/${t.dir}" \\`,
-    `  ghcr.io/superfly/flyctl:latest deploy --remote-only --config ${t.config} --app "${t.app}"`,
+    `  ghcr.io/superfly/flyctl:latest deploy --remote-only${dnsFlag} --config ${t.config} --app "${t.app}"`,
   ];
   if (t.health !== false) {
     lines.push(
