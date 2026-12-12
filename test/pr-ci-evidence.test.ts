@@ -44,8 +44,11 @@ test("a passing PR and an identical queue tree use the same GitHub-verified rece
     assert.deepEqual(args.slice(0, 2), ["attestation", "verify"]);
     const digest = "sha256:" + createHash("sha256").update(readFileSync(args[2]!)).digest("hex");
     assert.equal(digest, issued.digest);
-    assert.ok(args.includes("AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml"));
-    assert.ok(args.includes(pipeline));
+    assert.deepEqual(args.slice(5, 9), [
+      "--cert-identity-regex",
+      String.raw`^https://github\.com/(?i:AGY-LLC/PipelineByAlex)/\.github/workflows/pipeline-pr-ci-reuse\.yml@` + pipeline + "$",
+      "--signer-digest", pipeline,
+    ]);
     assert.ok(args.includes("refs/pull/12/merge"));
     assert.ok(args.includes("--deny-self-hosted-runners"));
     assert.ok(args.includes(predicateType));
@@ -107,10 +110,15 @@ test("signing authority is limited to the hosted attestation job", () => {
   assert.deepEqual(workflow.permissions, {});
   assert.deepEqual(workflow.jobs.pipeline.permissions, { contents: "read" });
   assert.deepEqual(workflow.jobs.prepare.permissions, { contents: "read", attestations: "read" });
-  assert.deepEqual(workflow.jobs.attest.permissions, { "id-token": "write", attestations: "write" });
-  assert.match(workflow.jobs.attest.if, /github.event_name == 'pull_request'/);
-  assert.match(workflow.jobs.attest.if, /needs.pipeline.result == 'success'/);
-  assert.equal(workflow.jobs.attest.steps.length, 1);
-  assert.equal(workflow.jobs.attest.steps[0].with["predicate-type"], predicateType);
-  assert.equal(workflow.jobs.attest["runs-on"], "ubuntu-slim");
+  assert.equal(workflow.jobs.prepare.if, "github.event_name == 'merge_group'");
+  assert.equal(workflow.jobs.pipeline.with.use_workflow_pin, true);
+  const verify = workflow.jobs.verify;
+  assert.deepEqual(verify.permissions, { contents: "read", "id-token": "write", attestations: "write" });
+  assert.equal(verify.steps[0].env.PIPELINE_RESULT, "${{ needs.pipeline.result }}");
+  assert.match(verify.steps[1].if, /github.event_name == 'pull_request'/);
+  assert.match(verify.steps[1].if, /needs.pipeline.outputs.can_attest_pr == 'true'/);
+  assert.equal(verify.steps[1].with.repository, "${{ job.workflow_repository }}");
+  assert.equal(verify.steps[1].with.ref, "${{ job.workflow_sha }}");
+  assert.equal(verify.steps[3].with["predicate-type"], predicateType);
+  assert.equal(verify["runs-on"], "ubuntu-slim");
 });

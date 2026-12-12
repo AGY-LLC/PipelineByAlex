@@ -177,7 +177,8 @@ ci:
 
 Give the caller contents: read, attestations: write, and id-token: write.
 The reusable workflow grants signing permission only to its attestation
-job. Keep ordinary protected-branch pushes on pipeline.yml and retain the
+verification job, which records the PR result before it turns green. Keep
+ordinary protected-branch pushes on pipeline.yml and retain the
 existing ci / verify check by naming the reusable caller job ci.
 
 The merge queue reuses declared components when a signed, passing

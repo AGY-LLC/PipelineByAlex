@@ -21,6 +21,10 @@ on:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
         default: false
+      use_workflow_pin:
+        description: Run the interpreter from this reusable workflow's own commit.
+        type: boolean
+        default: false
       verified_pr_tree:
         description: Matching checkout tree verified by the signed PR evidence workflow.
         type: string
@@ -77,11 +81,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Validate the reusable workflow commit
+        if: inputs.use_workflow_pin
+        shell: bash
+        env:
+          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[[ "$PBA_WORKFLOW_SHA" =~ ^[a-f0-9]{40}$ ]]'
+
       - name: Checkout pba interpreter
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           repository: AGY-LLC/pipelinebyalex
-          ref: ${{ inputs.pba_ref }}
+          ref: ${{ inputs.use_workflow_pin && job.workflow_sha || inputs.pba_ref }}
           path: .pba-tool
           persist-credentials: false
           # Public central repo / same-repo self-test: github.token works.
@@ -114,7 +125,7 @@ jobs:
           PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
           BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          PBA_VERIFIED_PR_TREE: ${{ inputs.verified_pr_tree }}
+          PBA_VERIFIED_PR_TREE: ${{ inputs.use_workflow_pin && inputs.verified_pr_tree || '' }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == merge_group && ! "$MERGE_GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then

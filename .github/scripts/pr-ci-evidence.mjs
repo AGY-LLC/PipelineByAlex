@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const predicateType = "https://github.com/AGY-LLC/PipelineByAlex/ci/pr-tree/v1";
-const signer = "AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml";
+const signerIdentity = String.raw`^https://github\.com/(?i:AGY-LLC/PipelineByAlex)/\.github/workflows/pipeline-pr-ci-reuse\.yml@`;
 const isSha = (value) => typeof value === "string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(value);
 const maximumAge = 24 * 60 * 60 * 1000;
 
@@ -90,7 +90,8 @@ export function prepareEvidence(env, event, run = github, now = Date.now()) {
       writeFileSync(artifact, receipt, { flag: "wx" });
       const findings = JSON.parse(run([
         "attestation", "verify", artifact, "--repo", scope.repo,
-        "--signer-workflow", signer, "--signer-digest", scope.pipeline,
+        "--cert-identity-regex", signerIdentity + scope.pipeline + "$",
+        "--signer-digest", scope.pipeline,
         "--source-ref", scope.sourceRef, "--predicate-type", predicateType,
         "--deny-self-hosted-runners", "--limit", "10", "--format", "json",
       ]));
