@@ -1,4 +1,5 @@
 import { pbaDockerCommands } from "../pba-docker.js";
+import { commandGateDependencies } from "../plan.js";
 import { usesPbaRunnerPool, type Component, type Config, type Gate } from "../schema.js";
 import {
   checkoutStep,
@@ -117,9 +118,8 @@ function gateJob(id: string, gate: Gate, config: Config): Job {
   if (gate.type === "command") {
     const steps: Step[] = [checkoutStep(gate.full_history ? { fetchDepth: 0 } : undefined)];
     if (gate.setup === "node") {
-      steps.push(...setupNodeSteps(gate.dir, config.defaults, runner, gate.cache));
-      // Explicit `installs` list (multi-workspace) wins over single gate.dir.
-      const dirs = gate.installs ?? (gate.install ? [gate.dir] : []);
+      const { dirs, cachePath } = commandGateDependencies(gate);
+      steps.push(...setupNodeSteps(gate.dir, config.defaults, runner, gate.cache, cachePath));
       for (const dir of dirs) {
         steps.push(runStep(`Install deps (${dir})`, "pnpm install --frozen-lockfile", { dir }));
       }

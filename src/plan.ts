@@ -191,6 +191,12 @@ function componentEntry(id: string, comp: Component, config: Config, managedLapt
 
 // ---- gate scripts ---------------------------------------------------------
 
+export function commandGateDependencies(gate: Extract<Gate, { type: "command" }>) {
+  const dirs = gate.installs ?? (gate.install ? [gate.dir] : []);
+  const cacheDirs = dirs.length > 0 ? dirs : [gate.dir];
+  return { dirs, cachePath: cacheDirs.map((dir) => `${dir}/pnpm-lock.yaml`).join("\n") };
+}
+
 function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
   const runner = gate.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
@@ -251,10 +257,9 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
 
   // command gate
   const lines = [SH];
-  // Node installs: explicit `installs` list (multi-workspace) wins; otherwise
-  // the single gate.dir when install is on. Each in a subshell so cwd is local.
+  const { dirs, cachePath } = commandGateDependencies(gate);
+  // Install each workspace in a subshell to preserve the gate's working directory.
   if (gate.setup === "node") {
-    const dirs = gate.installs ?? (gate.install ? [gate.dir] : []);
     for (const d of dirs) lines.push(`( ${cd(d)} && pnpm install --frozen-lockfile )`);
   }
   // The check itself runs in gate.dir; python deps install there too.
@@ -271,7 +276,7 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
     node,
     python,
     runner,
-    cache_path: gate.setup === "node" && gate.cache !== false ? `${gate.dir}/pnpm-lock.yaml` : "",
+    cache_path: gate.setup === "node" && gate.cache !== false ? cachePath : "",
     needs_db: false,
     fetch_depth: gate.full_history ? 0 : 1,
     environment: gate.environment ?? "",
