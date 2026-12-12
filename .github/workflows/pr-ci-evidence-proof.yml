@@ -1,0 +1,100 @@
+name: PR CI evidence proof
+
+on:
+  pull_request:
+    branches: [codex/pba-pr-ci-reuse-test-base-20261212]
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+jobs:
+  ci:
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event.merge_group.base_ref == 'refs/heads/codex/pba-pr-ci-reuse-test-base-20261212'
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml@c997fc8bcc6471f23a68e2cae4ee8227db9fdc54
+
+  evidence-proof:
+    name: CI evidence proof
+    needs: ci
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event.merge_group.base_ref == 'refs/heads/codex/pba-pr-ci-reuse-test-base-20261212'
+    permissions:
+      actions: read
+      contents: read
+      attestations: read
+    runs-on: ubuntu-slim
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          persist-credentials: false
+      - name: Verify a real signed PR result and reject altered evidence
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PBA_WORKFLOW_SHA: c997fc8bcc6471f23a68e2cae4ee8227db9fdc54
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { readFileSync } from "node:fs";
+          import { setTimeout } from "node:timers/promises";
+          import { prepareEvidence } from "./.github/scripts/pr-ci-evidence.mjs";
+
+          const { repository, pull_request: pr } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+          const head = process.env.GITHUB_SHA;
+          const prefix = "refs/heads/gh-readonly-queue/" + pr.base.ref + "/pr-" + pr.number + "-";
+          const queueRef = prefix + pr.base.sha;
+          const event = {
+            repository,
+            merge_group: { base_ref: "refs/heads/" + pr.base.ref, base_sha: pr.base.sha, head_ref: queueRef, head_sha: head },
+          };
+          const env = { ...process.env, GITHUB_EVENT_NAME: "merge_group", GITHUB_REF: queueRef };
+          const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { encoding: "utf8" }).trim();
+          let found = {};
+          for (let i = 0; i < 4; i++) {
+            found = prepareEvidence(env, event);
+            if (found.verified_tree) break;
+            await setTimeout(3_000);
+          }
+          assert.deepEqual(found, { verified_tree: tree }, "the genuine PR receipt must verify");
+
+          const changedBase = {
+            ...event,
+            merge_group: { ...event.merge_group, base_sha: head, head_ref: prefix + head },
+          };
+          assert.deepEqual(prepareEvidence({ ...env, GITHUB_REF: prefix + head }, changedBase), {});
+          const changedTree = { ...event, merge_group: { ...event.merge_group, head_sha: pr.base.sha } };
+          assert.deepEqual(prepareEvidence({ ...env, GITHUB_SHA: pr.base.sha }, changedTree), {});
+          const checkWithUnrelatedSigner = (args) => {
+            if (args[0] === "attestation") args[args.indexOf("--signer-digest") + 1] = pr.base.sha;
+            return execFileSync("gh", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+          };
+          assert.deepEqual(prepareEvidence(env, event, checkWithUnrelatedSigner), {});
+          console.log("Accepted the genuine PR receipt and rejected a changed base, tree, and signer.");
+          JS
+      - name: Verify the actual merge-queue component and gate outcomes
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          const prefix = "/repos/" + process.env.GITHUB_REPOSITORY + "/actions/runs/";
+          const path = prefix + process.env.GITHUB_RUN_ID + "/jobs?per_page=100";
+          const { jobs } = JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8" }));
+          assert.ok(jobs.some(job => job.name === "ci / pipeline / test" && job.conclusion === "skipped"));
+          assert.ok(jobs.some(job => job.name.startsWith("ci / pipeline / gates (drift") && job.conclusion === "success"));
+          assert.ok(jobs.some(job => job.name === "ci / verify" && job.conclusion === "success"));
+          assert.ok(jobs.some(job => job.name === "ci / pipeline / deploy" && job.conclusion === "skipped"));
+          console.log("Reused the attested component and ran the queue gate successfully.");
+          JS

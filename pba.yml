@@ -26,3 +26,6 @@ ci:
   push: [main]
   pull_request: [main]
   cancelInProgress: true
+  reuse_pull_request:
+    base: codex/pba-pr-ci-reuse-test-base-20261212
+    components: [tool]
