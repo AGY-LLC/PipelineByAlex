@@ -1,4 +1,4 @@
-import { pbaDockerCommands } from "./pba-docker.js";
+import { dockerDependencyCache, pbaDockerCommands, type DockerDependencyCache } from "./pba-docker.js";
 import { usesPbaRunnerPool, type Component, type Config, type Gate, type SmokeSuite, type Target } from "./schema.js";
 
 // ---------------------------------------------------------------------------
@@ -19,6 +19,7 @@ export interface MatrixEntry {
   runner: string | string[];
   cache_path: string;
   local_pnpm_store?: true;
+  docker_cache?: DockerDependencyCache;
   needs_db: boolean;
   // Git checkout depth for this job's checkout. 0 = full history (needed for
   // merge-base / append-only diffs); 1 = shallow (the default).
@@ -113,10 +114,10 @@ function nodeComponentScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function pythonDockerScript(comp: Component, sharedDaemon: boolean): string {
+function pythonDockerScript(comp: Component, sharedDaemon: boolean, useCacheBuilder: boolean): string {
   const docker = comp.docker!;
   if (docker.verify || sharedDaemon) {
-    const { builds, test } = pbaDockerCommands(docker, comp.dir);
+    const { builds, test } = pbaDockerCommands(docker, comp.dir, useCacheBuilder);
     return [SH, ...builds.map(({ run }) => run), ...(test ? [test] : [])].join("\n");
   }
   const ctx = docker.context ?? comp.dir;
@@ -164,6 +165,8 @@ function componentEntry(id: string, comp: Component, config: Config, managedLapt
   }
   // python
   if (comp.docker) {
+    const sharedDaemon = managedLaptop || usesPbaRunnerPool(runner);
+    const dockerCache = sharedDaemon ? undefined : dockerDependencyCache(id, comp.docker, comp.dir);
     return {
       id,
       setup: "none", // docker is preinstalled on the runner
@@ -173,7 +176,8 @@ function componentEntry(id: string, comp: Component, config: Config, managedLapt
       cache_path: "",
       needs_db,
       ...common,
-      script: pythonDockerScript(comp, managedLaptop || usesPbaRunnerPool(runner)),
+      ...(dockerCache ? { docker_cache: dockerCache } : {}),
+      script: pythonDockerScript(comp, sharedDaemon, Boolean(dockerCache)),
     };
   }
   return {

@@ -170,6 +170,27 @@ runs the verification stage with that stage's cache disabled, so the test
 command executes on every run. The `docker.test` option runs a suite in a
 loaded image. Deployment builds its release image separately.
 
+### Reuse Docker dependency layers on GitHub-hosted runners
+
+A component with `docker.verify` can also name an intermediate dependency
+stage in `docker.dependency_cache`. Keep application source, tests, and secrets
+out of that stage. Populate it with dependencies that the production and
+verification targets both use.
+
+```yaml
+docker:
+  targets: [production]
+  verify: ci-verification
+  dependency_cache: base
+```
+
+GitHub-hosted Linux jobs import dependency layers into a job-local BuildKit
+builder. A successful verification on a protected branch push can publish the
+dependency stage to the repository's Actions cache. The stage can build from
+scratch when layers are missing, and the ordinary Docker commands run if
+cache setup fails. Every run still executes the verification stage. Laptop
+runners use their own Docker daemon and local layers.
+
 ### Run short source checks in one job
 
 For the reusable pipeline, pass `shared_checkout_gates` as a JSON list of

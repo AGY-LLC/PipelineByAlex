@@ -1,4 +1,4 @@
-import { pbaDockerCommands } from "../pba-docker.js";
+import { dockerDependencyCache, pbaDockerCommands } from "../pba-docker.js";
 import { usesPbaRunnerPool, type Component, type Config, type Gate } from "../schema.js";
 import {
   checkoutStep,
@@ -17,6 +17,7 @@ import {
   type Workflow,
 } from "./helpers.js";
 import { emitDeployJobs } from "./deploy.js";
+import { dependencyCacheBuilderEnv, dockerDependencyCacheSteps } from "./docker-cache.js";
 
 // ---------------------------------------------------------------------------
 // CI workflow: per-component quality jobs + gates + per-branch deploy chains.
@@ -49,20 +50,27 @@ function pythonComponentJob(id: string, comp: Component, config: Config): Job {
   // image. Mirrors the nisatsu ai-service job.
   if (comp.docker) {
     const runner = resolveRunner(comp, config.defaults);
-    const local = comp.docker.verify || usesPbaRunnerPool(runner)
-      ? pbaDockerCommands(comp.docker, comp.dir)
+    const runnerPool = usesPbaRunnerPool(runner);
+    const cache = runnerPool ? undefined : dockerDependencyCache(id, comp.docker, comp.dir);
+    const cacheSteps = cache ? dockerDependencyCacheSteps(cache) : undefined;
+    const local = comp.docker.verify || runnerPool
+      ? pbaDockerCommands(comp.docker, comp.dir, Boolean(cacheSteps))
       : undefined;
     const ctx = comp.docker.context ?? comp.dir;
-    const steps: Step[] = [checkoutStep()];
+    const steps: Step[] = [checkoutStep(), ...(cacheSteps?.before ?? [])];
+    const buildOptions = cacheSteps ? { env: dependencyCacheBuilderEnv } : undefined;
     const builds = local?.builds ?? comp.docker.targets.map((target) => ({
       target, run: `docker build --target ${target} -t ${imageTag(comp.dir, target)} ${ctx}`,
     }));
     for (const { target, run } of builds) {
-      steps.push(runStep(`Build ${target} image`, withRetry(run)));
+      steps.push(runStep(`Build ${target} image`, withRetry(run), buildOptions));
     }
     const testTarget = comp.docker.test ?? (comp.docker.targets.includes("test") ? "test" : undefined);
     const test = local?.test ?? (testTarget ? `docker run --rm ${imageTag(comp.dir, testTarget)}` : undefined);
-    if (test) steps.push(runStep(comp.docker.verify ? "Run BuildKit verification" : "Run tests in image", test));
+    if (test) {
+      steps.push(runStep(comp.docker.verify ? "Run BuildKit verification" : "Run tests in image", test, buildOptions));
+    }
+    if (cacheSteps) steps.push(cacheSteps.after);
     return {
       name: `${title(id)} (docker build + tests)`,
       "runs-on": runner,

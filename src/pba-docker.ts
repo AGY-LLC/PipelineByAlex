@@ -1,4 +1,23 @@
+import { createHash } from "node:crypto";
 import type { Component } from "./schema.js";
+
+export interface DockerDependencyCache {
+  stage: string;
+  context: string;
+  scope: string;
+}
+
+export function dockerDependencyCache(
+  id: string,
+  docker: NonNullable<Component["docker"]>,
+  dir: string,
+): DockerDependencyCache | undefined {
+  const stage = docker.dependency_cache;
+  if (!stage) return undefined;
+  const context = docker.context ?? dir;
+  const hash = createHash("sha256").update(JSON.stringify([id, context, stage])).digest("hex");
+  return { stage, context, scope: "pba-docker-dependencies-v1-" + hash.slice(0, 24) };
+}
 
 function shellArgument(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'";
@@ -6,10 +25,15 @@ function shellArgument(value: string): string {
 
 // Agents in the pool share a Docker daemon. Use the image ID written by this
 // build rather than mutable tags which another job can change mid-test.
-export function pbaDockerCommands(docker: NonNullable<Component["docker"]>, dir: string) {
+export function pbaDockerCommands(
+  docker: NonNullable<Component["docker"]>,
+  dir: string,
+  useCacheBuilder = false,
+) {
   const context = shellArgument(docker.context ?? dir);
   if (docker.verify) {
-    const build = "docker buildx build --progress=plain --output=type=cacheonly";
+    const builder = useCacheBuilder ? ' ${PBA_DOCKER_BUILDER:+--builder "$PBA_DOCKER_BUILDER"}' : "";
+    const build = "docker buildx build" + builder + " --progress=plain --output=type=cacheonly";
     const verify = shellArgument(docker.verify);
     return {
       builds: docker.targets.map((target) => ({
