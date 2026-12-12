@@ -128,6 +128,29 @@ The app repo must contain whatever the scripts call — `pnpm test`,
 `pnpm run typecheck`, a `Dockerfile` for docker components, `prisma` scripts for
 migrate targets, etc.
 
+### Reuse CI after a staging deployment
+
+For a reusable pipeline with a protected `staging` to `main` release flow,
+`ci.reuse_staging` can list component and gate IDs whose results depend on
+the source tree and pipeline configuration. Keep live audits and checks that
+compare against the target branch in the normal promotion plan. Jobs bound to
+GitHub Environments always use the normal plan.
+
+In the caller, run the pinned
+`.github/actions/verify-staging-promotion` action for same-repository promotion
+PRs and main pushes. Give that job read access to Actions, checks, contents,
+and pull requests. Pass its `evidence` output as `verified_staging_evidence`
+to the reusable pipeline, and use the same immutable PBA revision for all
+three pins. Keep the caller eligible when the evidence job is skipped or
+unsuccessful so the full CI plan remains available.
+
+The verifier checks the proposed or merged tree against a successful
+`staging` push, its `ci / verify` and `ci / deploy` jobs, and the exact
+configuration recorded by verification. A main push also needs the merged
+promotion PR for the pushed commit. The normal aggregate CI check and
+deployment run through the same workflow. The first staging run with the
+new pin records the evidence for later promotions.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*
