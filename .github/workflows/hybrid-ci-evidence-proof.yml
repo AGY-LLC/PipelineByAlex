@@ -1,0 +1,78 @@
+name: Hybrid CI evidence proof
+
+on:
+  pull_request:
+    branches: [codex/pba-hybrid-receipt-test-base-20261212]
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+jobs:
+  ci-pr:
+    name: ci
+    if: github.event_name == 'pull_request'
+    permissions:
+      actions: write
+      contents: read
+      attestations: write
+      id-token: write
+    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-with-runner-fallback.yml@9f1074a45255fb44d3868ab842087ae566d19dd3
+    with:
+      pba_ref: 9f1074a45255fb44d3868ab842087ae566d19dd3
+      # The fixture has no dispatch entry. It exercises the hosted fallback
+      # without requesting a self-hosted runner in the public repository.
+      dispatch_ref: codex/pba-hybrid-receipt-test-base-20261212
+
+  ci-queue:
+    name: ci
+    if: >-
+      github.event_name == 'merge_group' &&
+      github.event.merge_group.base_ref == 'refs/heads/codex/pba-hybrid-receipt-test-base-20261212'
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline-pr-ci-reuse.yml@9f1074a45255fb44d3868ab842087ae566d19dd3
+
+  evidence:
+    name: Hybrid evidence proof
+    needs: [ci-pr, ci-queue]
+    if: >-
+      ${{ !cancelled() && (github.event_name == 'pull_request' ||
+        github.event.merge_group.base_ref == 'refs/heads/codex/pba-hybrid-receipt-test-base-20261212') }}
+    permissions:
+      actions: read
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    steps:
+      - name: Verify fallback and queue outcomes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          const endpoint = "/repos/" + process.env.GITHUB_REPOSITORY + "/actions/runs/" +
+            process.env.GITHUB_RUN_ID + "/jobs?per_page=100";
+          const { jobs } = JSON.parse(execFileSync("gh", ["api", endpoint], { encoding: "utf8" }));
+          const successful = (pattern) => jobs.some(({ name, conclusion }) => pattern.test(name) && conclusion === "success");
+          assert.ok(successful(/^ci \/ verify$/), "the complete required check must pass");
+
+          if (process.env.GITHUB_EVENT_NAME === "pull_request") {
+            assert.ok(successful(/\/ route$/), "the laptop router must complete");
+            assert.ok(successful(/\/ fallback \/ test \(tool,/), "fallback must test the component");
+            assert.ok(successful(/\/ fallback \/ gates \(receipt-fixture,/), "fallback must run the selected gate");
+            assert.ok(successful(/\/ hosted \/ gates \(drift,/), "the parallel hosted gate must pass");
+            const signer = jobs.find(({ name }) => name === "ci / verify");
+            assert.ok(signer?.steps.some(({ name, conclusion }) =>
+              name === "Attest passing PR CI" && conclusion === "success"), "the separate hosted signer must execute");
+          } else {
+            assert.ok(jobs.some(({ name, conclusion }) => name === "ci / pipeline / test" && conclusion === "skipped"),
+              "the queue must reuse the component result");
+            assert.ok(!jobs.some(({ name }) => name.includes("(receipt-fixture,")), "the queue must reuse the selected gate");
+            assert.ok(successful(/\/ gates \(drift,/), "the queue must rerun the required drift gate");
+            assert.ok(jobs.some(({ name, conclusion }) => name === "ci / pipeline / deploy" && conclusion === "skipped"),
+              "the queue must not deploy the test fixture");
+          }
+          JS

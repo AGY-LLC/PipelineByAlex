@@ -58,6 +58,15 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Workflow drift check (pba check)
         run: pnpm check
+  receipt-fixture:
+    name: Verify the fixture checkout
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - name: Verify the fixture checkout
+        run: git rev-parse --verify HEAD
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true

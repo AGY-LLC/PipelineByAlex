@@ -22,7 +22,20 @@ gates:
     setup: node
     run: pnpm check
 
+  receipt-fixture:
+    type: command
+    name: Verify the fixture checkout
+    setup: none
+    run: git rev-parse --verify HEAD
+
 ci:
   push: [main]
   pull_request: [main]
   cancelInProgress: true
+  laptop_pool:
+    components: [tool]
+    gates: [receipt-fixture]
+  reuse_pull_request:
+    base: codex/pba-hybrid-receipt-test-base-20261212
+    components: [tool]
+    gates: [receipt-fixture]
