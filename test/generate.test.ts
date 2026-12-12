@@ -6,6 +6,7 @@ import { hasErrors, parseConfig } from "../src/schema.js";
 import { generateFiles } from "../src/generate.js";
 import { buildCiWorkflow } from "../src/emit/ci.js";
 import { buildCallerWorkflow } from "../src/emit/caller.js";
+import { buildPlan } from "../src/plan.js";
 import type { CallerJob, Job } from "../src/emit/helpers.js";
 
 function cfg(extra: Record<string, unknown> = {}) {
@@ -61,6 +62,41 @@ test("every deploy job is branch-gated by an if condition", () => {
   const wf = buildCiWorkflow(config!);
   for (const id of ["fly-prod", "migrate-prod", "web-prod"]) {
     assert.match(wf.jobs[id]!.if!, /refs\/heads\/main/);
+  }
+});
+
+test("Fly can omit its DNS diagnostic while retaining the HTTPS probe and deploy order", () => {
+  const deploy = { staging: { on: "push", needs_ci: ["server"], order: ["fly-staging"] } };
+  const target = { type: "fly", app: "test-ai", dir: "service", environment: "staging" };
+  const normal = cfg({ deploy, targets: { "fly-staging": target } });
+  const optedIn = cfg({ deploy, targets: { "fly-staging": { ...target, dns_checks: false } } });
+  assert.ok(normal.config && optedIn.config);
+  assert.equal(hasErrors(optedIn.issues), false);
+
+  const baseline = buildPlan(normal.config, "refs/heads/staging", { event: "push" }).deploy;
+  const adjusted = buildPlan(optedIn.config, "refs/heads/staging", { event: "push" }).deploy;
+  const command = "deploy --remote-only";
+  const withFlag = command + " --dns-checks=false";
+  assert.match(baseline.script, /test-ai\.fly\.dev\/healthz/);
+  assert.deepEqual(adjusted, { ...baseline, script: baseline.script.replace(command, withFlag) });
+
+  const oldJob = buildCiWorkflow(normal.config).jobs["fly-staging"] as Job;
+  const newJob = buildCiWorkflow(optedIn.config).jobs["fly-staging"] as Job;
+  const oldDeploy = oldJob.steps.find(({ name }) => name === "Deploy to Fly")!;
+  const newDeploy = newJob.steps.find(({ name }) => name === "Deploy to Fly")!;
+  assert.ok(typeof oldDeploy.run === "string");
+  assert.equal(newDeploy.run, oldDeploy.run.replace(command, withFlag));
+  assert.match(String(newJob.steps.find(({ name }) => name === "Probe Fly health")?.run), /test-ai\.fly\.dev\/healthz/);
+  assert.deepEqual(newJob.needs, oldJob.needs);
+  assert.equal(newJob.environment, oldJob.environment);
+});
+
+test("Fly DNS opt-out requires a usable health path", () => {
+  for (const health of [false, "", "healthz"]) {
+    const { issues } = cfg({
+      targets: { "fly-prod": { type: "fly", app: "my-app", dir: "ai", dns_checks: false, health } },
+    });
+    assert.ok(issues.some((issue) => issue.path === "targets.fly-prod.health" && issue.severity === "error"));
   }
 });
 

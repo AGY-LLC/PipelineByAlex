@@ -179,10 +179,14 @@ const flyTarget = z
     // GitHub Environment to bind (for required reviewers / secrets scoping).
     environment: z.string().optional(),
     config: z.string().default("fly.toml"),
+    dns_checks: z.boolean().optional(),
     // Health probe path on https://<app>.fly.dev (set to false to skip).
     health: z.union([z.string(), z.literal(false)]).default("/healthz"),
   })
-  .strict();
+  .strict()
+  .refine((target) => target.dns_checks !== false ||
+    (typeof target.health === "string" && target.health.startsWith("/")),
+  { path: ["health"], message: "Configure a Fly HTTPS health path when disabling DNS checks" });
 
 const vercelTarget = z
   .object({
