@@ -124,3 +124,5 @@ secrets for `mode: cli`: `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`.
 
 GitHub Environments named in `environment:` (e.g. `production`) are where you
 attach required reviewers and scope these secrets.
+
+The isolated CI receipt fixture exercises the GitHub-hosted fallback.
