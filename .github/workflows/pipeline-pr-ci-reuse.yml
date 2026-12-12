@@ -50,31 +50,39 @@ jobs:
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 2
-    permissions: {}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Require the pipeline to pass
         env:
           PIPELINE_RESULT: ${{ needs.pipeline.result }}
         run: test "$PIPELINE_RESULT" = success
-
-  attest:
-    needs: pipeline
-    if: >-
-      github.event_name == 'pull_request' &&
-      needs.pipeline.result == 'success' &&
-      needs.pipeline.outputs.pr_receipt != ''
-    runs-on: ubuntu-slim
-    timeout-minutes: 2
-    permissions:
-      id-token: write
-      attestations: write
-    steps:
+      - name: Check out the pinned evidence tool
+        if: github.event_name == 'pull_request' && needs.pipeline.outputs.can_attest_pr == 'true'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        id: receipt_tool
+        continue-on-error: true
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Compute the attestation subject for this PR
+        if: steps.receipt_tool.outcome == 'success'
+        id: receipt
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: node .github/scripts/pr-ci-evidence.mjs
       - name: Attest passing PR CI for the tested source tree and base
+        if: steps.receipt.outputs.digest != ''
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         continue-on-error: true
         with:
           subject-name: pipelinebyalex-pr-ci
-          subject-digest: ${{ needs.pipeline.outputs.pr_receipt }}
+          subject-digest: ${{ steps.receipt.outputs.digest }}
           predicate-type: https://github.com/AGY-LLC/PipelineByAlex/ci/pr-tree/v1
           predicate: '{}'
           create-storage-record: false
