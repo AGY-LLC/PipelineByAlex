@@ -338,3 +338,40 @@ test("Sentry opt-in fails planning before deploy if the target or Environment ch
   config.deploy.staging!.order.reverse();
   assert.throws(() => buildPlan(config, "refs/heads/staging", sentryOptions), /final web-staging CLI target/);
 });
+
+test("PR reuse keeps the current gates and skips only configured components on a matching queue tree", () => {
+  const config = cfg();
+  config.ci.reuse_pull_request = { base: "staging", components: ["server"] };
+  const ref = "refs/heads/gh-readonly-queue/staging/pr-12-" + "b".repeat(40);
+  const tree = "a".repeat(40);
+  const queue = { event: "merge_group", baseRef: "refs/heads/staging", checkoutTree: tree };
+  const full = buildPlan(config, ref, queue);
+  const reused = buildPlan(config, ref, { ...queue, verifiedPullRequestTree: tree });
+  assert.deepEqual(full.components.map((component) => component.id), ["server", "ai"]);
+  assert.deepEqual(reused.components.map((component) => component.id), ["ai"]);
+  assert.deepEqual(reused.gates, full.gates);
+  assert.deepEqual(reused.smoke, full.smoke);
+  assert.deepEqual(reused.deploy, full.deploy);
+  assert.equal(reused.deploy.enabled, false);
+
+  const miss = buildPlan(config, ref, { ...queue, verifiedPullRequestTree: "b".repeat(40) });
+  assert.deepEqual(miss, full);
+  const other = buildPlan(config, ref, { ...queue, baseRef: "refs/heads/main", verifiedPullRequestTree: tree });
+  assert.deepEqual(other.components, full.components);
+  const pr = buildPlan(config, "refs/pull/12/merge", { ...queue, event: "pull_request", verifiedPullRequestTree: tree });
+  assert.equal(pr.canAttestPullRequest, true);
+  assert.deepEqual(pr.components, full.components);
+  const push = buildPlan(config, "refs/heads/main", { ...queue, event: "push", verifiedPullRequestTree: tree });
+  assert.deepEqual(push.components, full.components);
+  assert.equal(push.canAttestPullRequest, false);
+  assert.equal(push.deploy.enabled, true);
+});
+
+test("PR reuse can be declared only for existing components", () => {
+  const { issues } = parseConfig({
+    version: 1,
+    gates: { audit: { type: "pnpm-audit", dirs: ["server"] } },
+    ci: { reuse_pull_request: { base: "staging", components: ["audit"] } },
+  });
+  assert.ok(issues.some((issue) => issue.path === "ci.reuse_pull_request.components" && issue.severity === "error"));
+});

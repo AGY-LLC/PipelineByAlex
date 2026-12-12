@@ -126,8 +126,11 @@ function cmdPlan(args: Args): void {
     suite: args.suite || undefined,
     repository: process.env.GITHUB_REPOSITORY,
     nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
+    checkoutTree: process.env.PBA_CHECKOUT_TREE,
+    verifiedPullRequestTree: process.env.PBA_VERIFIED_PR_TREE,
   });
   writeOutputs({
+    can_attest_pr: String(plan.canAttestPullRequest),
     components: JSON.stringify(encodeScripts(plan.components)),
     gates: JSON.stringify(encodeScripts(plan.gates)),
     smoke: JSON.stringify(encodeScripts(plan.smoke)),

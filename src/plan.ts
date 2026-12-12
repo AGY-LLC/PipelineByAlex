@@ -37,6 +37,8 @@ export interface PlanOptions {
   suite?: string; // run only this smoke suite (empty = all)
   repository?: string;
   nisatsuStagingSentry?: boolean;
+  checkoutTree?: string;
+  verifiedPullRequestTree?: string;
 }
 
 export interface DeployPlan {
@@ -56,6 +58,7 @@ export interface Plan {
   gates: MatrixEntry[];
   smoke: MatrixEntry[];
   deploy: DeployPlan;
+  canAttestPullRequest: boolean;
 }
 
 const SH = "set -euo pipefail";
@@ -457,9 +460,14 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     throw new Error("A merge group requires a target branch.");
   }
   const gateEvent = opts.event === "merge_group" ? "pull_request" : opts.event;
-  const components = Object.entries(config.components).map(([id, comp]) =>
-    componentEntry(id, comp, config),
-  );
+  const reuse = config.ci.reuse_pull_request;
+  const eligible = reuse !== undefined && reuse.base === baseRef;
+  const reuseVerified = eligible && opts.event === "merge_group" &&
+    /^(?!0{40}$)[a-f0-9]{40}$/.test(opts.checkoutTree ?? "") &&
+    opts.checkoutTree === opts.verifiedPullRequestTree;
+  const components = Object.entries(config.components)
+    .filter(([id]) => !reuseVerified || !reuse.components.includes(id))
+    .map(([id, comp]) => componentEntry(id, comp, config));
   const gates = Object.entries(config.gates)
     .filter(([, gate]) => gateApplies(gate, gateEvent, baseRef))
     .map(([id, gate]) => gateEntry(id, gate, config));
@@ -467,5 +475,6 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     .filter(([id]) => !opts.suite || id === opts.suite)
     .map(([id, suite]) => smokeEntry(id, suite, config));
   const deploy = buildDeployPlan(config, ref, opts);
-  return { components, gates, smoke, deploy };
+  return { components, gates, smoke, deploy,
+    canAttestPullRequest: eligible && opts.event === "pull_request" };
 }

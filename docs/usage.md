@@ -161,3 +161,27 @@ Before the first deploy run, make sure this repo can see the secrets *its*
 | migrate step can't connect to DB | `DATABASE_URL`/`DIRECT_URL` not set on the bound Environment | §4 — add Environment secrets |
 | `plan` dies in ~10s: `Multiple versions of pnpm specified` / `ERR_PNPM_BAD_PM_VERSION` | the `plan` job runs with the caller repo's root as cwd; an older central pinned a bare `version:` on `pnpm/action-setup`, which collides with a caller that has a root `packageManager` (callers with no root `package.json`, e.g. growthbyalex, were immune — which is why it slipped through) | fixed in `v1`: the plan job now reads pnpm from the interpreter's own `.pba-tool/package.json` and never touches the caller's manifest. Re-point your caller at `@v1` and re-run. (Do **not** delete your repo's `packageManager` to dodge it.) |
 | `@v1` not found | tag never pushed | §2 |
+
+## Reuse PR checks on the same merge-queue source tree
+
+Use the pinned reusable workflow .github/workflows/pipeline-pr-ci-reuse.yml
+for pull requests and merge groups. Configure the components that depend
+only on the source tree, locked dependencies, and local test fixtures.
+
+```yaml
+ci:
+  reuse_pull_request:
+    base: staging
+    components: [server, app, marketing]
+```
+
+Give the caller contents: read, attestations: write, and id-token: write.
+The reusable workflow grants signing permission only to its attestation
+job. Keep ordinary protected-branch pushes on pipeline.yml and retain the
+existing ci / verify check by naming the reusable caller job ci.
+
+The merge queue reuses declared components when a signed, passing
+same-repository PR matches the checkout tree, base commit, PR number,
+and pinned PipelineByAlex revision. The receipt is valid for one day.
+Every gate runs in the merge queue. A changed tree or base, expired
+receipt, or unavailable evidence runs the full pipeline.

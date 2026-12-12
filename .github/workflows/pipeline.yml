@@ -21,6 +21,14 @@ on:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
         default: false
+      verified_pr_tree:
+        description: Matching checkout tree verified by the signed PR evidence workflow.
+        type: string
+        default: ''
+    outputs:
+      can_attest_pr:
+        description: The PR targets a branch with components eligible for reuse.
+        value: ${{ jobs.plan.outputs.can_attest_pr }}
     secrets:
       PBA_READ_TOKEN:
         description: Optional token for a private PipelineByAlex repository.
@@ -49,6 +57,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
+      can_attest_pr: ${{ steps.p.outputs.can_attest_pr }}
       components: ${{ steps.p.outputs.components }}
       gates: ${{ steps.p.outputs.gates }}
       deploy_enabled: ${{ steps.p.outputs.deploy_enabled }}
@@ -105,11 +114,16 @@ jobs:
           PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
           BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PBA_VERIFIED_PR_TREE: ${{ inputs.verified_pr_tree }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == merge_group && ! "$MERGE_GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "A merge group requires a valid base SHA." >&2
             exit 1
+          fi
+          if [[ -n "$PBA_VERIFIED_PR_TREE" ]]; then
+            PBA_CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
+            export PBA_CHECKOUT_TREE
           fi
           node .pba-tool/bin/pba.mjs plan \
             --config "${{ inputs.config }}" \
