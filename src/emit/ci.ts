@@ -17,7 +17,7 @@ import {
   type Workflow,
 } from "./helpers.js";
 import { emitDeployJobs } from "./deploy.js";
-import { dependencyCacheBuilderEnv, dockerDependencyCacheSteps } from "./docker-cache.js";
+import { dockerDependencyCacheSteps } from "./docker-cache.js";
 
 // ---------------------------------------------------------------------------
 // CI workflow: per-component quality jobs + gates + per-branch deploy chains.
@@ -54,21 +54,21 @@ function pythonComponentJob(id: string, comp: Component, config: Config): Job {
     const cache = runnerPool ? undefined : dockerDependencyCache(id, comp.docker, comp.dir);
     const cacheSteps = cache ? dockerDependencyCacheSteps(cache) : undefined;
     const local = comp.docker.verify || runnerPool
-      ? pbaDockerCommands(comp.docker, comp.dir, Boolean(cacheSteps))
+      ? pbaDockerCommands(comp.docker, comp.dir)
       : undefined;
     const ctx = comp.docker.context ?? comp.dir;
     const steps: Step[] = [checkoutStep(), ...(cacheSteps?.before ?? [])];
-    const buildOptions = cacheSteps ? { env: dependencyCacheBuilderEnv } : undefined;
+    const shellFallback = cacheSteps ? { if: "steps.docker-builder.outcome != 'success'" } : {};
     const builds = local?.builds ?? comp.docker.targets.map((target) => ({
       target, run: `docker build --target ${target} -t ${imageTag(comp.dir, target)} ${ctx}`,
     }));
     for (const { target, run } of builds) {
-      steps.push(runStep(`Build ${target} image`, withRetry(run), buildOptions));
+      steps.push({ ...runStep(`Build ${target} image`, withRetry(run)), ...shellFallback });
     }
     const testTarget = comp.docker.test ?? (comp.docker.targets.includes("test") ? "test" : undefined);
     const test = local?.test ?? (testTarget ? `docker run --rm ${imageTag(comp.dir, testTarget)}` : undefined);
     if (test) {
-      steps.push(runStep(comp.docker.verify ? "Run BuildKit verification" : "Run tests in image", test, buildOptions));
+      steps.push({ ...runStep(comp.docker.verify ? "Run BuildKit verification" : "Run tests in image", test), ...shellFallback });
     }
     if (cacheSteps) steps.push(cacheSteps.after);
     return {

@@ -5,6 +5,7 @@ export interface DockerDependencyCache {
   stage: string;
   context: string;
   scope: string;
+  bake_b64: string;
 }
 
 export function dockerDependencyCache(
@@ -13,10 +14,24 @@ export function dockerDependencyCache(
   dir: string,
 ): DockerDependencyCache | undefined {
   const stage = docker.dependency_cache;
-  if (!stage) return undefined;
+  const verify = docker.verify;
+  if (!stage || !verify) return undefined;
   const context = docker.context ?? dir;
   const hash = createHash("sha256").update(JSON.stringify([id, context, stage])).digest("hex");
-  return { stage, context, scope: "pba-docker-dependencies-v1-" + hash.slice(0, 24) };
+  const output = [{ type: "cacheonly" }];
+  const targets = {
+    ...Object.fromEntries(docker.targets.map((target, index) => [
+      "image-" + index, { context, target, output },
+    ])),
+    verify: { context, target: verify, output, "no-cache-filter": [verify] },
+  };
+  const bake = { group: { default: { targets: Object.keys(targets) } }, target: targets };
+  return {
+    stage,
+    context,
+    scope: "pba-docker-dependencies-v1-" + hash.slice(0, 24),
+    bake_b64: Buffer.from(JSON.stringify(bake)).toString("base64"),
+  };
 }
 
 function shellArgument(value: string): string {
@@ -28,12 +43,10 @@ function shellArgument(value: string): string {
 export function pbaDockerCommands(
   docker: NonNullable<Component["docker"]>,
   dir: string,
-  useCacheBuilder = false,
 ) {
   const context = shellArgument(docker.context ?? dir);
   if (docker.verify) {
-    const builder = useCacheBuilder ? ' ${PBA_DOCKER_BUILDER:+--builder "$PBA_DOCKER_BUILDER"}' : "";
-    const build = "docker buildx build" + builder + " --progress=plain --output=type=cacheonly";
+    const build = "docker buildx build --progress=plain --output=type=cacheonly";
     const verify = shellArgument(docker.verify);
     return {
       builds: docker.targets.map((target) => ({
