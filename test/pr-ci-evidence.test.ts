@@ -107,6 +107,9 @@ test("signing authority is limited to the hosted attestation job", () => {
   assert.deepEqual(workflow.permissions, {});
   assert.deepEqual(workflow.jobs.pipeline.permissions, { contents: "read" });
   assert.deepEqual(workflow.jobs.prepare.permissions, { contents: "read", attestations: "read" });
+  assert.equal(workflow.jobs.prepare.if, "github.event_name == 'merge_group'");
+  assert.equal(workflow.jobs.pipeline.with.use_workflow_pin, true);
+  assert.match(workflow.jobs.attest.if, /needs.pipeline.outputs.pr_receipt/);
   assert.deepEqual(workflow.jobs.attest.permissions, { "id-token": "write", attestations: "write" });
   assert.match(workflow.jobs.attest.if, /github.event_name == 'pull_request'/);
   assert.match(workflow.jobs.attest.if, /needs.pipeline.result == 'success'/);
