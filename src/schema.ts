@@ -183,6 +183,8 @@ export const ciSchema = z
       shared_checkout_with_component: z.record(z.string(), z.array(z.string()).min(1)).optional(),
       combine_test_shards: z.record(z.string(), testShardGroupSchema).optional(),
     }).optional(),
+    // Deterministic checks covered by a verified deployment of the same staging tree.
+    reuse_staging: ciJobSelectionSchema.optional(),
   })
   .strict();
 
@@ -543,6 +545,18 @@ export function parseConfig(raw: unknown): ParseResult {
   }
 
   issues.push(...laptopTestShardIssues(config));
+
+  for (const [kind, ids] of [["components", componentIds], ["gates", gateIds]] as const) {
+    for (const id of config.ci.reuse_staging?.[kind] ?? []) {
+      if (!ids.has(id)) {
+        issues.push({
+          path: "ci.reuse_staging." + kind,
+          message: 'Unknown check "' + id + '"',
+          severity: "error",
+        });
+      }
+    }
+  }
 
   // Deploy chains: every needs_ci must be a real CI job; every order entry a
   // real target; vercel git-integration in an order is a no-op gate (warn).

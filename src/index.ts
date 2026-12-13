@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { hasErrors, type ValidationIssue } from "./schema.js";
@@ -124,9 +125,15 @@ function cmdPlan(args: Args): void {
   const config = load(args.config);
   const mode = process.env.PBA_RUNNER_MODE || "as-configured";
   const context = ciContext(mode, process.env);
+  const configHash = config.ci.reuse_staging
+    ? createHash("sha256").update(readFileSync(args.config)).digest("hex")
+    : "";
+  const evidence = /^([1-9][0-9]*):([0-9a-f]{64})$/.exec(process.env.PBA_VERIFIED_STAGING_EVIDENCE ?? "");
   const plan = buildPlan(config, context?.ref ?? args.ref, {
     event: context?.event ?? (args.event || undefined),
     baseRef: context?.base_ref ?? (args.baseRef || undefined),
+    headRef: process.env.GITHUB_HEAD_REF,
+    verifiedStagingRun: mode === "as-configured" && evidence?.[2] === configHash ? evidence[1] : undefined,
     suite: args.suite || undefined,
     repository: process.env.GITHUB_REPOSITORY,
     nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
@@ -143,6 +150,7 @@ function cmdPlan(args: Args): void {
     can_attest_pr: String(plan.canAttestPullRequest === true),
     components: JSON.stringify(encodeScripts(selection.components)),
     gates: JSON.stringify(encodeScripts(gates)),
+    staging_config_hash: mode === "as-configured" && args.event === "push" && args.ref === "refs/heads/staging" ? configHash : "",
     smoke: JSON.stringify(encodeScripts(plan.smoke)),
     deploy_enabled: String(mode === "as-configured" && plan.deploy.enabled),
     deploy_environment: plan.deploy.environment,

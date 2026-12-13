@@ -17,6 +17,10 @@ on:
         description: Path to the declarative config in the caller repo.
         type: string
         default: pba.yml
+      verified_staging_evidence:
+        description: Read-only evidence from the verify-staging-promotion action.
+        type: string
+        default: ''
       nisatsu_staging_sentry:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
@@ -82,6 +86,7 @@ jobs:
       can_attest_pr: ${{ steps.p.outputs.can_attest_pr }}
       components: ${{ steps.p.outputs.components }}
       gates: ${{ steps.p.outputs.gates }}
+      staging_config_hash: ${{ steps.p.outputs.staging_config_hash }}
       deploy_enabled: ${{ steps.p.outputs.deploy_enabled }}
       deploy_environment: ${{ steps.p.outputs.deploy_environment }}
       deploy_script: ${{ steps.p.outputs.deploy_script }}
@@ -147,6 +152,7 @@ jobs:
           PBA_DISPATCHED_CONTEXT: ${{ inputs.dispatched_context }}
           PBA_REF: ${{ inputs.use_workflow_pin && job.workflow_sha || inputs.pba_ref }}
           PBA_CONFIG: ${{ inputs.config }}
+          PBA_VERIFIED_STAGING_EVIDENCE: ${{ inputs.verified_staging_evidence }}
           BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PBA_VERIFIED_MERGE_GROUP_RUN: ${{ inputs.verified_merge_group_run }}
@@ -359,6 +365,14 @@ jobs:
           }
           require_result test "$TEST_RESULT" "$COMPONENTS_PLANNED"
           require_result gates "$GATES_RESULT" "$GATES_PLANNED"
+      - name: Record verified staging configuration
+        if: ${{ needs.plan.outputs.staging_config_hash != '' }}
+        env:
+          CONFIG_HASH: ${{ needs.plan.outputs.staging_config_hash }}
+        shell: bash
+        run: |
+          [[ "$CONFIG_HASH" =~ ^[0-9a-f]{64}$ ]]
+          printf '::notice title=PBA staging CI configuration::%s\n' "$CONFIG_HASH"
 
   # ── deploy: ordered chain for the ref, gated on aggregate verify ─────────
   deploy:

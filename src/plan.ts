@@ -43,6 +43,8 @@ export interface PlanOptions {
   managedLaptopAttempt?: boolean;
   checkoutTree?: string;
   verifiedPullRequestTree?: string;
+  headRef?: string;
+  verifiedStagingRun?: string;
 }
 
 export interface DeployPlan {
@@ -521,17 +523,22 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
   const deploy = buildDeployPlan(config, ref, opts);
   const plan: Plan = { components, gates, smoke, deploy };
   if (matchingTarget && opts.event === "pull_request") plan.canAttestPullRequest = true;
-  const reuse = config.ci.reuse_merge_group;
-  if (!reuse || opts.event !== "push" || ref !== "refs/heads/staging" ||
-      !/^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "")) {
-    return plan;
-  }
+  const fromQueue = opts.event === "push" && ref === "refs/heads/staging" &&
+    /^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "");
+  const promotion = (opts.event === "push" && ref === "refs/heads/main") ||
+    (opts.event === "pull_request" && baseRef === "main" && opts.headRef === "staging" &&
+      /^refs\/pull\/[1-9][0-9]*\/merge$/.test(ref));
+  const fromStaging = promotion && /^[1-9][0-9]*$/.test(opts.verifiedStagingRun ?? "");
+  const reuse = fromQueue ? config.ci.reuse_merge_group : fromStaging ? config.ci.reuse_staging : undefined;
+  if (!reuse) return plan;
+  const covered = (id: string) => fromQueue
+    ? gateApplies(config.gates[id]!, "pull_request", "staging")
+    : gateApplies(config.gates[id]!, "push");
   return {
     ...plan,
     components: components.filter(({ id }) => !reuse.components.includes(id)),
     gates: gates.filter(({ id, environment }) =>
-      environment !== "" || !reuse.gates.includes(id) ||
-      !gateApplies(config.gates[id]!, "pull_request", "staging"),
+      environment !== "" || !reuse.gates.includes(id) || !covered(id),
     ),
   };
 }
