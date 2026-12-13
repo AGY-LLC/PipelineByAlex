@@ -116,22 +116,24 @@ function gateJob(id: string, gate: Gate, config: Config): Job {
 
   if (gate.type === "command") {
     const steps: Step[] = [checkoutStep(gate.full_history ? { fetchDepth: 0 } : undefined)];
-    if (gate.setup === "node") {
-      steps.push(...setupNodeSteps(gate.dir, config.defaults, runner, gate.cache));
-      // Explicit `installs` list (multi-workspace) wins over single gate.dir.
+    if (gate.setup === "node" || gate.setup === "node-python") {
+      // Explicit installs (multi-workspace) win over a single gate.dir.
       const dirs = gate.installs ?? (gate.install ? [gate.dir] : []);
+      const cacheDir = gate.setup === "node" ? gate.dir : dirs[0];
+      steps.push(...setupNodeSteps(cacheDir, config.defaults, runner, gate.cache));
       for (const dir of dirs) {
         steps.push(runStep(`Install deps (${dir})`, "pnpm install --frozen-lockfile", { dir }));
       }
-    } else if (gate.setup === "python") {
-      steps.push(setupPythonStep(config.defaults.python));
-      if (gate.install) {
-        steps.push(
-          runStep("Install deps", "python -m pip install --upgrade pip\npip install -e '.[dev]'", {
-            dir: gate.dir,
-          }),
-        );
-      }
+    }
+    if (gate.setup === "python" || gate.setup === "node-python") {
+      steps.push(setupPythonStep(config.defaults.python, gate.setup === "python"));
+    }
+    if (gate.setup === "python" && gate.install) {
+      steps.push(
+        runStep("Install deps", "python -m pip install --upgrade pip\npip install -e '.[dev]'", {
+          dir: gate.dir,
+        }),
+      );
     }
     steps.push(runStep(gate.name ?? id, gate.run, { dir: gate.dir === "." ? undefined : gate.dir }));
     const job: Job = {

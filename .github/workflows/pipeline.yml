@@ -17,6 +17,10 @@ on:
         description: Path to the declarative config in the caller repo.
         type: string
         default: pba.yml
+      preflight_script:
+        description: Optional shell script in the caller checkout to run before planning CI.
+        type: string
+        default: ''
       nisatsu_staging_sentry:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
@@ -113,6 +117,20 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: 22
+
+      - name: Run repository preflight
+        if: ${{ inputs.preflight_script != '' }}
+        env:
+          PBA_PREFLIGHT_SCRIPT: ${{ inputs.preflight_script }}
+        shell: bash
+        run: |
+          workspace="$(realpath -- "$GITHUB_WORKSPACE")"
+          script="$(realpath -- "$workspace/$PBA_PREFLIGHT_SCRIPT")"
+          if [[ "$script" != "$workspace/"* || ! -f "$script" ]]; then
+            echo "The preflight script must be a file in the caller checkout." >&2
+            exit 1
+          fi
+          bash -eo pipefail "$script"
 
       - name: Install interpreter
         working-directory: .pba-tool
@@ -266,17 +284,17 @@ jobs:
           ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
           persist-credentials: false
       - name: Use runner-local pnpm store
-        if: ${{ matrix.gate.setup == 'node' && matrix.gate.local_pnpm_store }}
+        if: ${{ (matrix.gate.setup == 'node' || matrix.gate.setup == 'node-python') && matrix.gate.local_pnpm_store }}
         run: *use_local_pnpm_store
       - name: Setup pnpm
-        if: ${{ matrix.gate.setup == 'node' }}
+        if: ${{ matrix.gate.setup == 'node' || matrix.gate.setup == 'node-python' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
         with:
           # From the config's defaults.pnpm; "" → action-setup reads packageManager.
           version: ${{ matrix.gate.pnpm }}
           dest: ${{ matrix.gate.local_pnpm_store && format('{0}/setup-pnpm', runner.temp) || '~/setup-pnpm' }}
       - name: Setup Node
-        if: ${{ matrix.gate.setup == 'node' }}
+        if: ${{ matrix.gate.setup == 'node' || matrix.gate.setup == 'node-python' }}
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: ${{ matrix.gate.node }}
@@ -284,7 +302,7 @@ jobs:
           package-manager-cache: ${{ !matrix.gate.local_pnpm_store && matrix.gate.cache_path != '' }}
           cache-dependency-path: ${{ matrix.gate.cache_path }}
       - name: Setup Python
-        if: ${{ matrix.gate.setup == 'python' }}
+        if: ${{ matrix.gate.setup == 'python' || matrix.gate.setup == 'node-python' }}
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.gate.python }}

@@ -128,6 +128,30 @@ The app repo must contain whatever the scripts call — `pnpm test`,
 `pnpm run typecheck`, a `Dockerfile` for docker components, `prisma` scripts for
 migrate targets, etc.
 
+### Early checks in the reusable workflow
+
+Pass `preflight_script` to run an optional shell script in the caller
+checkout before installing the interpreter or starting the CI matrix. Use it
+for checks that can run with the plan job’s Node.js and Bash tools. A failed
+preflight fails the required `ci / verify` check.
+
+### Command gates that need Node and Python
+
+Set `setup: node-python` to use the configured Node, pnpm, and Python versions
+in one checkout. Use `install: false` when the Node check needs no dependency
+install. Python installs are part of the gate's explicit commands.
+
+```yaml
+gates:
+  audit:
+    type: command
+    setup: node-python
+    install: false
+    run: |
+      node scripts/audit.mjs
+      python scripts/audit.py
+```
+
 ### Choose a runner for a check
 
 Set `runner` on a component or gate to choose where it runs. Other checks

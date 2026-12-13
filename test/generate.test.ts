@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -9,7 +9,7 @@ import { hasErrors, parseConfig } from "../src/schema.js";
 import { generateFiles } from "../src/generate.js";
 import { buildCiWorkflow } from "../src/emit/ci.js";
 import { buildCallerWorkflow } from "../src/emit/caller.js";
-import { setupNodeSteps, type CallerJob, type Job } from "../src/emit/helpers.js";
+import { setupNodeSteps, type CallerJob, type Job, type Step } from "../src/emit/helpers.js";
 
 function cfg(extra: Record<string, unknown> = {}) {
   return parseConfig({
@@ -49,6 +49,26 @@ test("a mobile trigger with an invalid dispatch value is rejected", () => {
   const { config, issues } = cfg({ mobile: { dir: "app", trigger: { dispatch: "yes" } } });
   assert.equal(config, undefined);
   assert.ok(issues.some((issue) => issue.path === "mobile.trigger.dispatch" && issue.severity === "error"));
+});
+
+test("generated node-python gates set up both runtimes with one checkout", () => {
+  const { config } = cfg({
+    gates: {
+      audit: {
+        type: "command",
+        setup: "node-python",
+        install: false,
+        full_history: true,
+        run: "node scripts/audit.mjs && python scripts/audit.py",
+      },
+    },
+  });
+  const { steps } = buildCiWorkflow(config!).jobs.audit as Job;
+  assert.deepEqual(steps.map((step) => step.name), [undefined, "Setup pnpm", "Setup Node", "Setup Python", "audit"]);
+  assert.deepEqual(steps[0]!.with, { "persist-credentials": false, "fetch-depth": 0 });
+  assert.deepEqual(steps[2]!.with, { "node-version": 22, "package-manager-cache": false });
+  assert.deepEqual(steps[3]!.with, { "python-version": "3.11" });
+  assert.equal(steps[4]!.run, "node scripts/audit.mjs && python scripts/audit.py");
 });
 
 test("deploy order becomes a needs chain", () => {
@@ -195,6 +215,40 @@ test("mutable central ref warns", () => {
     central: { repo: "agy/agy-ci", ref: "main", bundle: "web-app" },
   });
   assert.ok(issues.some((i) => i.severity === "warning" && i.path === "central.ref"));
+});
+
+test("an opt-in preflight runs from the caller checkout before planning", () => {
+  const workflow = parseYaml(readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8"));
+  const steps: Step[] = workflow.jobs.plan.steps;
+  const step = steps.find(({ name }) => name === "Run repository preflight");
+  assert.ok(step);
+  assert.equal(step.if, "${{ inputs.preflight_script != '' }}");
+  assert.ok(steps.indexOf(step) < steps.findIndex(({ name }) => name === "Install interpreter"));
+  assert.equal(typeof step.run, "string");
+  const command = step.run as string;
+
+  const directory = mkdtempSync(join(tmpdir(), "pba-preflight-"));
+  try {
+    const workspace = join(directory, "workspace");
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, "pass.sh"), "printf 'preflight ran'");
+    writeFileSync(join(workspace, "fail.sh"), "exit 23");
+    const outside = join(directory, "outside.sh");
+    writeFileSync(outside, "printf 'outside ran'");
+    symlinkSync(outside, join(workspace, "escaped.sh"));
+
+    const run = (script: string) => spawnSync("bash", ["-eo", "pipefail", "-c", command], {
+      cwd: workspace,
+      env: { ...process.env, GITHUB_WORKSPACE: workspace, PBA_PREFLIGHT_SCRIPT: script },
+      encoding: "utf8",
+    });
+    assert.equal(run("pass.sh").stdout, "preflight ran");
+    assert.equal(run("fail.sh").status, 23);
+    assert.equal(run("../outside.sh").status, 1);
+    assert.equal(run("escaped.sh").status, 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("central pipeline exposes a stable verify check and deploys only after it succeeds", () => {

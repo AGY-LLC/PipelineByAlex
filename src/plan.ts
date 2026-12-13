@@ -13,7 +13,7 @@ import { usesPbaRunnerPool, type Component, type Config, type Gate, type SmokeSu
 
 export interface MatrixEntry {
   id: string;
-  setup: "node" | "python" | "none";
+  setup: "node" | "python" | "node-python" | "none";
   node: string;
   python: string;
   runner: string | string[];
@@ -279,10 +279,12 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
   const lines = [SH];
   // Node installs: explicit `installs` list (multi-workspace) wins; otherwise
   // the single gate.dir when install is on. Each in a subshell so cwd is local.
-  if (gate.setup === "node") {
-    const dirs = gate.installs ?? (gate.install ? [gate.dir] : []);
-    for (const d of dirs) lines.push(`( ${cd(d)} && pnpm install --frozen-lockfile )`);
+  const usesNode = gate.setup === "node" || gate.setup === "node-python";
+  const installDirs = usesNode ? gate.installs ?? (gate.install ? [gate.dir] : []) : [];
+  for (const dir of installDirs) {
+    lines.push(`( ${cd(dir)} && pnpm install --frozen-lockfile )`);
   }
+  const cacheDir = gate.setup === "node" ? gate.dir : installDirs[0];
   // The check itself runs in gate.dir; python deps install there too.
   const inner: string[] = [];
   if (gate.dir !== ".") inner.push(cd(gate.dir));
@@ -297,7 +299,7 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
     node,
     python,
     runner,
-    cache_path: gate.setup === "node" && gate.cache !== false ? `${gate.dir}/pnpm-lock.yaml` : "",
+    cache_path: cacheDir === undefined || gate.cache === false ? "" : `${cacheDir}/pnpm-lock.yaml`,
     needs_db: false,
     fetch_depth: gate.full_history ? 0 : 1,
     environment: gate.environment ?? "",
