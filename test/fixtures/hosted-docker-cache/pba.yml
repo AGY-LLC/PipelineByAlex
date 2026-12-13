@@ -1,0 +1,23 @@
+version: 1
+defaults:
+  runner: ubuntu-26.04
+components:
+  cold:
+    dir: test/fixtures/hosted-docker-cache
+    language: python
+    docker:
+      targets: [production, sidecar]
+      verify: ci-verification
+      dependency_cache: base
+  warm:
+    dir: test/fixtures/hosted-docker-cache
+    language: python
+    docker:
+      targets: [production, sidecar]
+      verify: ci-verification
+      dependency_cache: base
+ci:
+  push: [codex/pba-queue-cache-combination-proof-20261213]
+  pull_request: []
+  laptop_pool:
+    components: [warm]
