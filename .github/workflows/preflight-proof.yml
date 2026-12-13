@@ -1,0 +1,21 @@
+name: Pipeline preflight routing proof
+
+on:
+  push:
+    branches: [codex/pba-ci-preflight-proof-20261213]
+
+permissions:
+  contents: read
+
+jobs:
+  accepted:
+    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline.yml@374c11d069d4bd65fca9438045438263fcca2a93
+    with:
+      pba_ref: 374c11d069d4bd65fca9438045438263fcca2a93
+      preflight_script: .github/ci/preflight-proof-pass.sh
+
+  rejected:
+    uses: AGY-LLC/PipelineByAlex/.github/workflows/pipeline.yml@374c11d069d4bd65fca9438045438263fcca2a93
+    with:
+      pba_ref: 374c11d069d4bd65fca9438045438263fcca2a93
+      preflight_script: .github/ci/preflight-proof-reject.sh
