@@ -161,6 +161,28 @@ test("command gate: full_history → fetch_depth 0; default gates stay shallow",
   assert.equal(ao.environment, "");
 });
 
+test("node-python gates use both runtimes and install only configured pnpm workspaces", () => {
+  const config = gatesCfg({
+    audit: {
+      type: "command",
+      setup: "node-python",
+      install: false,
+      run: "node scripts/audit.mjs && python scripts/audit.py",
+    },
+    tooling: { type: "command", setup: "node-python", installs: ["app"], run: "python scripts/tooling.py" },
+  });
+  const [audit, tooling] = buildPlan(config, "refs/heads/staging", { event: "push" }).gates;
+  assert.equal(audit!.setup, "node-python");
+  assert.equal(audit!.node, "22");
+  assert.equal(audit!.python, "3.11");
+  assert.equal(audit!.cache_path, "");
+  assert.match(audit!.script, /node scripts\/audit\.mjs && python scripts\/audit\.py/);
+  assert.doesNotMatch(audit!.script, /pnpm install|pip install/);
+  assert.equal(tooling!.cache_path, "app/pnpm-lock.yaml");
+  assert.match(tooling!.script, /pnpm install --frozen-lockfile/);
+  assert.doesNotMatch(tooling!.script, /pip install/);
+});
+
 test("command gate: on/base filtering by event", () => {
   const config = gatesCfg({
     "append-only": { type: "command", on: ["pull_request"], run: "true" },

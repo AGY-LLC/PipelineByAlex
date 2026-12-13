@@ -108,10 +108,10 @@ export const gateSchema = z.discriminatedUnion("type", [
       type: z.literal("command"),
       name: z.string().optional(),
       dir: z.string().default("."),
-      // What toolchain to set up before running. `node` also installs deps.
-      setup: z.enum(["node", "python", "none"]).default("none"),
+      // node-python sets up both runtimes. Python installs are part of run.
+      setup: z.enum(["node", "python", "node-python", "none"]).default("none"),
       install: z.boolean().default(true),
-      // Extra workspace dirs to `pnpm install` before running (node only).
+      // Extra workspace dirs to run pnpm install in (node and node-python).
       // Use when a check spans multiple workspaces — e.g. a license manifest
       // generated from BOTH server and app dependency closures. When set, this
       // replaces the single-dir `install` behavior.

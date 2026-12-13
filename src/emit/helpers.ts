@@ -70,7 +70,7 @@ export function checkoutStep(opts?: { fetchDepth?: number }): Step {
 }
 
 /** pnpm/action-setup + setup-node with pnpm cache scoped to a workspace. */
-export function setupNodeSteps(dir: string, defaults: Defaults): Step[] {
+export function setupNodeSteps(dir: string | undefined, defaults: Defaults): Step[] {
   const pnpmSetup: Step = { name: "Setup pnpm", uses: SETUP_PNPM };
   // Only pass `version` when pinned; otherwise action-setup reads
   // packageManager from package.json (passing both errors with
@@ -84,18 +84,17 @@ export function setupNodeSteps(dir: string, defaults: Defaults): Step[] {
       uses: SETUP_NODE,
       with: {
         "node-version": defaults.node,
-        cache: "pnpm",
-        "cache-dependency-path": `${dir}/pnpm-lock.yaml`,
+        ...(dir === undefined ? {} : { cache: "pnpm", "cache-dependency-path": `${dir}/pnpm-lock.yaml` }),
       },
     },
   ];
 }
 
-export function setupPythonStep(version: string): Step {
+export function setupPythonStep(version: string, cache = true): Step {
   return {
     name: "Setup Python",
     uses: SETUP_PYTHON,
-    with: { "python-version": version, cache: "pip" },
+    with: { "python-version": version, ...(cache ? { cache: "pip" } : {}) },
   };
 }
 
