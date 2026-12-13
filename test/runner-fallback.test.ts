@@ -113,6 +113,33 @@ test("a failing check command on the laptop fails the route", async () => {
   assert.equal((await result).outcome, "failed");
 });
 
+test("hands off an assigned laptop promptly when pnpm setup fails", async () => {
+  for (const name of ["Setup pnpm", "Verify laptop pnpm"]) {
+    const { result, calls } = attempt([[{
+      ...laptop,
+      runner_id: 73,
+      steps: [{ name, conclusion: "failure" }, { name: "Run PBA check", conclusion: "skipped" }],
+    }]], 1);
+    assert.equal((await result).outcome, "fallback");
+    assert.equal(calls.filter(({ method }) => method === "GET").length, 1);
+    assert.equal(calls.at(-1)?.path, "runs/42/cancel");
+  }
+});
+
+test("central laptop CI prepares and verifies pnpm before executing the checks", () => {
+  const workflow = parse(readFileSync(".github/workflows/pipeline.yml", "utf8"));
+  for (const [job, matrix] of [["test", "component"], ["gates", "gate"]] as const) {
+    const steps = workflow.jobs[job].steps as Array<{ name?: string; if?: string; run?: string }>;
+    const setup = steps.findIndex(({ name }) => name === "Setup pnpm");
+    const store = steps.findIndex(({ name }) => name === "Use runner-local pnpm store");
+    const verify = steps.findIndex(({ name }) => name === "Verify laptop pnpm");
+    const work = steps.findIndex(({ name }) => name?.includes("'Run PBA check'"));
+    assert.ok(setup >= 0 && setup < store && store < verify && verify < work);
+    assert.equal(steps[verify]?.run, "pnpm --version");
+    assert.equal(steps[verify]?.if, "${{ matrix." + matrix + ".setup == 'node' && matrix." + matrix + ".local_pnpm_store }}");
+  }
+});
+
 test("an assigned attempt that never finishes reaches the completion deadline", async () => {
   const { result, calls } = attempt(Array.from({ length: 6 }, () => [laptop]));
   assert.equal((await result).outcome, "fallback");

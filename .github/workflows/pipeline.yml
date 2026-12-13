@@ -233,14 +233,9 @@ jobs:
           fetch-depth: ${{ matrix.component.fetch_depth }}
           ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
           persist-credentials: false
-      - name: Use runner-local pnpm store
-        if: ${{ matrix.component.setup == 'node' && matrix.component.local_pnpm_store }}
-        run: &use_local_pnpm_store |
-          pba_store="$RUNNER_TOOL_CACHE/pba-pnpm-store"
-          printf '%s=%s\n' npm_config_store_dir "$pba_store" pnpm_config_store_dir "$pba_store" >> "$GITHUB_ENV"
       - name: Setup pnpm
         if: ${{ matrix.component.setup == 'node' }}
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           # From the config's defaults.pnpm; "" → action-setup reads packageManager.
           version: ${{ matrix.component.pnpm }}
@@ -258,6 +253,16 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.component.python }}
+      # Bootstrap pnpm before exposing the persistent dependency store.
+      - name: Use runner-local pnpm store
+        if: ${{ matrix.component.setup == 'node' && matrix.component.local_pnpm_store }}
+        run: &use_local_pnpm_store |
+          pba_store="$RUNNER_TOOL_CACHE/pba-pnpm-store"
+          printf '%s=%s\n' npm_config_store_dir "$pba_store" pnpm_config_store_dir "$pba_store" >> "$GITHUB_ENV"
+      - name: Verify laptop pnpm
+        if: ${{ matrix.component.setup == 'node' && matrix.component.local_pnpm_store }}
+        working-directory: ${{ runner.temp }}
+        run: pnpm --version
       - name: ${{ inputs.runner_mode == 'pool-only' && 'Run PBA check' || format('Run {0}', matrix.component.id) }}
         # Decode to a FILE, then run the file. Piping the script into `bash`
         # makes the script bash's stdin, which any daemon the script starts
@@ -321,12 +326,9 @@ jobs:
           fetch-depth: ${{ matrix.gate.fetch_depth }}
           ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
           persist-credentials: false
-      - name: Use runner-local pnpm store
-        if: ${{ matrix.gate.setup == 'node' && matrix.gate.local_pnpm_store }}
-        run: *use_local_pnpm_store
       - name: Setup pnpm
         if: ${{ matrix.gate.setup == 'node' }}
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           # From the config's defaults.pnpm; "" → action-setup reads packageManager.
           version: ${{ matrix.gate.pnpm }}
@@ -344,6 +346,14 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.gate.python }}
+      # Bootstrap pnpm before exposing the persistent dependency store.
+      - name: Use runner-local pnpm store
+        if: ${{ matrix.gate.setup == 'node' && matrix.gate.local_pnpm_store }}
+        run: *use_local_pnpm_store
+      - name: Verify laptop pnpm
+        if: ${{ matrix.gate.setup == 'node' && matrix.gate.local_pnpm_store }}
+        working-directory: ${{ runner.temp }}
+        run: pnpm --version
       - name: ${{ inputs.runner_mode == 'pool-only' && 'Run PBA check' || format('Run {0}', matrix.gate.id) }}
         # Decode to a file first — see the component job's note above.
         env:

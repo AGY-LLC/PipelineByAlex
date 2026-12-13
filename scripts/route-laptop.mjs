@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 
 const label = "pba-ci";
 const workStep = "Run PBA check";
+const pnpmSetupSteps = new Set(["Setup pnpm", "Verify laptop pnpm"]);
 
 export async function routeLaptop({
   request, ref, context, signal, now = Date.now, pause = delay,
@@ -52,6 +53,9 @@ export async function routeLaptop({
       if (badStep) {
         return { outcome: "failed", reason: "The laptop check failed: " + badStep.name };
       }
+      const badPnpm = poolJobs.find((job) => job.steps?.some((step) =>
+        pnpmSetupSteps.has(step.name) && step.conclusion === "failure"));
+      if (badPnpm) return fallback("The laptop could not prepare pnpm: " + badPnpm.name);
       const verify = jobs.find((job) => job.name === "pba-pool / verify " + context.sha);
       if (verify?.status === "completed") {
         leaveRunning = true;
