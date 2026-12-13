@@ -68,10 +68,11 @@ export function selectRunnerJobs(
 
         const runner = alreadyOnLaptop ? entry.runner : ["self-hosted", "Linux", "X64", "pba-ci"];
         const labels = Array.isArray(runner) ? runner : [runner];
+        const usesNode = entry.setup === "node" || entry.setup === "node-python";
         return {
           ...entry,
           runner: extraLabel ? [...new Set([...labels, extraLabel])] : runner,
-          ...(!alreadyOnLaptop && entry.setup === "node" ? { local_pnpm_store: true } : {}),
+          ...(!alreadyOnLaptop && usesNode ? { local_pnpm_store: true } : {}),
         };
       }
 

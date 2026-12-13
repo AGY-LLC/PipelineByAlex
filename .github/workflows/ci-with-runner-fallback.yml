@@ -31,10 +31,11 @@ jobs:
       shared_checkout_gates: ${{ inputs.shared_checkout_gates }}
 
   route:
-    # Fork code stays on GitHub-hosted infrastructure.
+    # Fork and Dependabot PRs stay on GitHub-hosted infrastructure.
     if: >-
       (github.event_name == 'pull_request' &&
-        github.event.pull_request.head.repo.full_name == github.repository) ||
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]') ||
       github.event_name == 'push' || github.event_name == 'merge_group'
     runs-on: ubuntu-slim
     timeout-minutes: 6

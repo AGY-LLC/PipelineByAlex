@@ -271,7 +271,7 @@ test("managed laptop lists preserve configured hosted runners and deployment CI"
       image: { dir: "ai", language: "python", docker: { targets: ["production"], test: "test" } },
     },
     gates: {
-      app: { ...offline, runner: "ubuntu-24.04-arm" },
+      app: { ...offline, setup: "node-python", runner: "ubuntu-24.04-arm" },
       other: offline,
     },
     ci: {
@@ -424,6 +424,7 @@ test("rejects combined shards that would discard coverage or change the test env
 test("managed CI preserves the hosted checkout grouping on a fallback", () => {
   const workflow = parse(readFileSync(".github/workflows/ci-with-runner-fallback.yml", "utf8"));
   assert.equal(workflow.on.workflow_call.inputs.shared_checkout_gates.default, "[]");
+  assert.match(workflow.jobs.route.if, /github\.event\.pull_request\.user\.login != 'dependabot\[bot\]'/);
   for (const job of ["hosted", "fallback"]) {
     assert.equal(workflow.jobs[job].with.shared_checkout_gates, "${{ inputs.shared_checkout_gates }}");
   }
