@@ -1,0 +1,19 @@
+name: Verify staging merge-group CI
+description: Find a passing merge-group CI run for the exact staging push.
+inputs:
+  pba_ref:
+    description: Immutable revision shared by the reusable pipeline and its interpreter.
+    required: true
+outputs:
+  run_id:
+    description: Verified merge-group run ID, or empty if the push needs full CI.
+    value: ${{ steps.verify.outputs.run_id }}
+runs:
+  using: composite
+  steps:
+    - id: verify
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PBA_REF: ${{ inputs.pba_ref }}
+      run: node "$GITHUB_ACTION_PATH/verify.mjs"
