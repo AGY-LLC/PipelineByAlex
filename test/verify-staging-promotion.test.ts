@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+const modulePath = new URL("../.github/actions/verify-staging-promotion/verify.mjs", import.meta.url).href;
+const { findVerifiedPromotionRun } = await import(modulePath) as {
+  findVerifiedPromotionRun(
+    get: (path: string) => Promise<unknown>,
+    context: Record<string, unknown>,
+  ): Promise<{ runId: number; configHash: string } | undefined>;
+};
+
+const repo = { id: 7, full_name: "example/app" };
+const source = "a".repeat(40);
+const target = "b".repeat(40);
+const tree = "c".repeat(40);
+const pin = "d".repeat(40);
+const configHash = "e".repeat(64);
+const pr = {
+  number: 12,
+  head: { ref: "staging", sha: source, repo },
+  base: { ref: "main", repo },
+};
+const merged = { ...pr, merged_at: "2026-12-12T22:32:47Z", merge_commit_sha: target };
+const context = {
+  repository: repo.full_name,
+  event: "pull_request",
+  ref: "refs/pull/12/merge",
+  head: target,
+  pbaRef: pin,
+  workflowRef: "example/app/.github/workflows/ci.yml@refs/pull/12/merge",
+  payload: { repository: repo, pull_request: pr },
+};
+const push = {
+  ...context,
+  event: "push",
+  ref: "refs/heads/main",
+  workflowRef: "example/app/.github/workflows/ci.yml@refs/heads/main",
+  payload: { repository: repo, ref: "refs/heads/main", after: target },
+};
+const staging = {
+  id: 123,
+  run_attempt: 2,
+  path: ".github/workflows/ci.yml",
+  event: "push",
+  head_branch: "staging",
+  head_sha: source,
+  repository: repo,
+  head_repository: repo,
+  status: "completed",
+  conclusion: "success",
+  head_commit: { id: source, tree_id: tree },
+  referenced_workflows: [{ path: "AGY-LLC/PipelineByAlex/.github/workflows/pipeline.yml@" + pin, sha: pin }],
+};
+const verify = {
+  name: "ci / verify", status: "completed", conclusion: "success", head_sha: source,
+  check_run_url: "https://api.github.com/repos/example/app/check-runs/333",
+};
+const deploy = { ...verify, name: "ci / deploy" };
+const annotation = {
+  title: "PBA staging CI configuration", message: configHash, annotation_level: "notice",
+};
+
+function api({
+  pulls = [merged], runs = [staging], jobs = [verify, deploy], annotations = [annotation],
+  commit = { sha: target, tree: { sha: tree } },
+}: {
+  pulls?: unknown[]; runs?: unknown[]; jobs?: unknown[]; annotations?: unknown[];
+  commit?: { sha: string; tree: { sha: string } };
+} = {}) {
+  const visited: string[] = [];
+  const get = async (path: string) => {
+    visited.push(path);
+    if (path.endsWith("/commits/" + target + "/pulls?per_page=100")) return pulls;
+    if (path.endsWith("/git/commits/" + target)) return commit;
+    if (path.includes("/actions/workflows/ci.yml/runs?")) return { workflow_runs: runs };
+    if (path.endsWith("/actions/runs/123/attempts/2/jobs?per_page=100")) return { jobs };
+    if (path.endsWith("/check-runs/333/annotations?per_page=100")) return annotations;
+    throw new Error("Unexpected lookup " + path);
+  };
+  return { get, visited };
+}
+
+test("a promotion PR resolves the tested merge tree and the exact staging attempt", async () => {
+  const { get, visited } = api();
+  assert.deepEqual(await findVerifiedPromotionRun(get, context), { runId: 123, configHash });
+  assert.match(visited[0]!, /\/git\/commits\/b{40}$/);
+  assert.match(visited[1]!, /head_sha=a{40}&event=push&branch=staging/);
+  assert.match(visited[2]!, /runs\/123\/attempts\/2\/jobs/);
+  assert.match(visited[3]!, /check-runs\/333\/annotations/);
+});
+
+test("a main push needs a single merged promotion PR for the exact pushed commit", async () => {
+  assert.deepEqual(await findVerifiedPromotionRun(api().get, push), { runId: 123, configHash });
+  for (const pulls of [
+    [], [merged, merged], [{ ...merged, merged_at: null }],
+    [{ ...merged, merge_commit_sha: source }],
+    [{ ...merged, head: { ...merged.head, ref: "feature" } }],
+  ]) {
+    const { get, visited } = api({ pulls });
+    assert.equal(await findVerifiedPromotionRun(get, push), undefined);
+    assert.equal(visited.length, 1);
+  }
+});
+
+test("ignores forked and non-promotion events before looking up evidence", async () => {
+  for (const other of [
+    { ...context, event: "merge_group" },
+    { ...context, ref: "refs/pull/13/merge" },
+    { ...context, payload: { ...context.payload, pull_request: { ...pr, head: { ...pr.head, repo: { id: 8 } } } } },
+    { ...context, payload: { ...context.payload, pull_request: { ...pr, base: { ...pr.base, ref: "staging" } } } },
+    { ...push, ref: "refs/heads/staging" },
+    { ...push, payload: { ...push.payload, forced: true } },
+    { ...push, pbaRef: "v1" },
+  ]) {
+    const { get, visited } = api();
+    assert.equal(await findVerifiedPromotionRun(get, other), undefined);
+    assert.deepEqual(visited, []);
+  }
+});
+
+test("falls back for different merge trees, workflow pins, and newer incomplete staging CI", async () => {
+  for (const options of [
+    { commit: { sha: target, tree: { sha: source } } },
+    { runs: [{ ...staging, referenced_workflows: [{ ...staging.referenced_workflows[0], sha: target }] }] },
+    { runs: [{ ...staging, event: "workflow_dispatch" }] },
+    { runs: [{ ...staging, head_repository: { id: 8 } }] },
+    { runs: [{ ...staging, status: "in_progress" }, staging] },
+    { runs: [{ ...staging, conclusion: "failure" }, staging] },
+  ]) {
+    assert.equal(await findVerifiedPromotionRun(api(options).get, context), undefined);
+  }
+});
+
+test("requires both successful staging jobs and a single configuration from the verification check", async () => {
+  for (const options of [
+    { jobs: [verify] },
+    { jobs: [deploy] },
+    { jobs: [verify, { ...deploy, conclusion: "skipped" }] },
+    { jobs: [verify, { ...deploy, head_sha: target }] },
+    { jobs: [verify, verify, deploy] },
+    { annotations: [] },
+    { annotations: [annotation, annotation] },
+    { annotations: [{ ...annotation, message: "not a hash" }] },
+  ]) {
+    assert.equal(await findVerifiedPromotionRun(api(options).get, context), undefined);
+  }
+});

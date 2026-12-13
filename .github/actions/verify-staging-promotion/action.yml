@@ -1,0 +1,19 @@
+name: Verify staging promotion evidence
+description: Find completed staging CI and deployment for the exact production source tree.
+inputs:
+  pba_ref:
+    description: Immutable revision shared by the staging and production pipeline.
+    required: true
+outputs:
+  evidence:
+    description: Verified staging run and configuration, or empty when promotion needs full CI.
+    value: ${{ steps.verify.outputs.evidence }}
+runs:
+  using: composite
+  steps:
+    - id: verify
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PBA_REF: ${{ inputs.pba_ref }}
+      run: node "$GITHUB_ACTION_PATH/verify.mjs"
