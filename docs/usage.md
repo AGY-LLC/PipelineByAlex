@@ -287,10 +287,12 @@ runs in its own shell and any failed gate fails the job. Hosted fallback runs
 the individual gates with their original setup and runners.
 
 Use `shared_checkout_with_component` to run Node command gates in the same
-laptop job as a Node component. Select the component and gates in the laptop
-pool and give them the same runner label. The job runs the component first and
-reports each gate's result in its own log group. Hosted fallback schedules
-the original jobs independently.
+laptop job as a Node or Python Docker component. Select the component and
+gates in the laptop pool and give them the same runner label. The job runs
+the component first and reports each gate's result in its own log group.
+The Docker job uses the laptop's Docker daemon and sets up Node for the gates.
+Hosted fallback schedules the original jobs independently and uses the
+Docker dependency cache when configured.
 
 ```yaml
 ci:

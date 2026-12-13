@@ -555,8 +555,9 @@ export function parseConfig(raw: unknown): ParseResult {
   for (const [componentId, gates] of Object.entries(laptopPool?.shared_checkout_with_component ?? {})) {
     const path = `ci.laptop_pool.shared_checkout_with_component.${componentId}`;
     const component = Object.hasOwn(config.components, componentId) ? config.components[componentId] : undefined;
-    if (!laptopPool?.components.includes(componentId) || component?.language !== "node" || component.services?.postgres) {
-      issues.push({ path, message: "Select a Node component in the laptop pool without a database service", severity: "error" });
+    const supported = component?.language === "node" || (component?.language === "python" && component.docker);
+    if (!laptopPool?.components.includes(componentId) || !supported || component?.services?.postgres) {
+      issues.push({ path, message: "Select a Node or Python Docker component in the laptop pool without a database service", severity: "error" });
     }
     for (const id of gates) {
       const gate = Object.hasOwn(config.gates, id) ? config.gates[id] : undefined;
