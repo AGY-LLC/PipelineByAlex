@@ -4,11 +4,12 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
 
-type Step = { name?: string; env?: Record<string, string>; run?: string };
+type Step = { name?: string; env?: Record<string, string>; run?: string; uses?: string };
 const workflow = parse(readFileSync(".github/workflows/pipeline.yml", "utf8")) as {
-  jobs: { verify: { steps: Step[] } };
+  jobs: { verify: { "runs-on": string; permissions: Record<string, string>; steps: Step[] } };
 };
-const check = workflow.jobs.verify.steps.find((step) => step.name === "Enforce required outcomes");
+const verifyJob = workflow.jobs.verify;
+const check = verifyJob.steps.find((step) => step.name === "Enforce required outcomes");
 const run = check?.run;
 
 function verify(overrides: Record<string, string>) {
@@ -50,4 +51,24 @@ test("does not accept failures, cancellations or a failed plan", () => {
 test("the verifier reads the planned job flags from the same matrices the jobs use", () => {
   assert.equal(check?.env?.COMPONENTS_PLANNED, "${{ needs.plan.outputs.components != '[]' }}");
   assert.equal(check?.env?.GATES_PLANNED, "${{ needs.plan.outputs.gates != '[]' }}");
+});
+
+test("the status-only verifier runs inline on Slim with no token permissions", () => {
+  assert.equal(verifyJob["runs-on"], "ubuntu-slim");
+  assert.deepEqual(verifyJob.permissions, {});
+  assert.ok(verifyJob.steps.every((step) => step.run && !step.uses));
+});
+
+test("the staging notice records the planner's digest and rejects malformed evidence", () => {
+  const record = verifyJob.steps.find((step) => step.name === "Record verified staging configuration");
+  assert.equal(record?.env?.CONFIG_HASH, "${{ needs.plan.outputs.staging_config_hash }}");
+  assert.ok(record?.run);
+  const args = ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", record.run];
+  const configHash = "a".repeat(64);
+  const valid = spawnSync("bash", args, { encoding: "utf8", env: { PATH: process.env.PATH, CONFIG_HASH: configHash } });
+  const invalid = spawnSync("bash", args, { encoding: "utf8", env: { PATH: process.env.PATH, CONFIG_HASH: "invalid" } });
+  assert.equal(valid.status, 0);
+  assert.equal(valid.stdout.trim(), "::notice title=PBA staging CI configuration::" + configHash);
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.stdout, "");
 });

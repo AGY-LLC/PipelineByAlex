@@ -358,14 +358,11 @@ jobs:
     name: ${{ inputs.dispatched_context != '' && format('verify {0}', fromJSON(inputs.dispatched_context).sha) || 'verify' }}
     needs: [plan, test, gates]
     if: ${{ always() }}
-    runs-on: ${{ inputs.runner_mode == 'as-configured' && 'ubuntu-26.04' || 'ubuntu-slim' }}
+    # This job only evaluates workflow results and emits the staging proof.
+    runs-on: ubuntu-slim
+    permissions: {}
     timeout-minutes: 5
     steps:
-      - name: Harden runner
-        if: inputs.runner_mode == 'as-configured'
-        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
       - name: Enforce required outcomes
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
