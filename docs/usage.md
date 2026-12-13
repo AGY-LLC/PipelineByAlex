@@ -170,6 +170,28 @@ runs the verification stage with that stage's cache disabled, so the test
 command executes on every run. The `docker.test` option runs a suite in a
 loaded image. Deployment builds its release image separately.
 
+### Reuse Docker dependency layers on GitHub-hosted runners
+
+A component with `docker.verify` can also name an intermediate dependency
+stage in `docker.dependency_cache`. Keep application source, tests, and secrets
+out of that stage. Populate it with dependencies that the production and
+verification targets both use.
+
+```yaml
+docker:
+  targets: [production]
+  verify: ci-verification
+  dependency_cache: base
+```
+
+GitHub-hosted Linux jobs pass the cache directly to every declared build target
+and the verification target in one Docker Bake invocation. BuildKit rebuilds
+missing layers and always executes the verification stage. A successful
+verification on a protected branch push can publish the dependency stage to
+the repository's Actions cache. If the cache builder cannot start, PBA runs the
+same targets with the ordinary Docker commands. Laptop runners use their own
+Docker daemon and local layers.
+
 ### Run short source checks in one job
 
 For the reusable pipeline, pass `shared_checkout_gates` as a JSON list of
@@ -265,10 +287,12 @@ runs in its own shell and any failed gate fails the job. Hosted fallback runs
 the individual gates with their original setup and runners.
 
 Use `shared_checkout_with_component` to run Node command gates in the same
-laptop job as a Node component. Select the component and gates in the laptop
-pool and give them the same runner label. The job runs the component first and
-reports each gate's result in its own log group. Hosted fallback schedules
-the original jobs independently.
+laptop job as a Node or Python Docker component. Select the component and
+gates in the laptop pool and give them the same runner label. The job runs
+the component first and reports each gate's result in its own log group.
+The Docker job uses the laptop's Docker daemon and sets up Node for the gates.
+Hosted fallback schedules the original jobs independently and uses the
+Docker dependency cache when configured.
 
 ```yaml
 ci:

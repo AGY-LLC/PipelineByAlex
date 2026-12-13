@@ -45,6 +45,8 @@ export const componentStep = z.enum([
   "build",
 ]);
 
+const dockerStageName = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/);
+
 export const dockerSchema = z
   .object({
     // Multi-stage build targets to `docker build --target <t>` in order.
@@ -52,7 +54,9 @@ export const dockerSchema = z
     // The image target to run as the test suite (docker run --rm img:<t>).
     test: z.string().optional(),
     // A stage that runs the tests during the build instead of loading an image.
-    verify: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/).optional(),
+    verify: dockerStageName.optional(),
+    // An intermediate stage containing only shareable dependencies.
+    dependency_cache: dockerStageName.optional(),
     // Build context directory (defaults to the component dir).
     context: z.string().optional(),
   })
@@ -60,6 +64,12 @@ export const dockerSchema = z
   .refine(({ test, verify, targets }) => !verify || (!test && !targets.includes(verify)), {
     path: ["verify"],
     message: "Use a separate verification stage without docker.test",
+  })
+  .refine(({ verify, dependency_cache: cache, targets }) => !cache || Boolean(
+    verify && [verify, ...targets].every((target) => target.toLowerCase() !== cache.toLowerCase()),
+  ), {
+    path: ["dependency_cache"],
+    message: "Use a dependency stage separate from the build and verification targets",
   });
 
 export const componentSchema = z
@@ -545,8 +555,9 @@ export function parseConfig(raw: unknown): ParseResult {
   for (const [componentId, gates] of Object.entries(laptopPool?.shared_checkout_with_component ?? {})) {
     const path = `ci.laptop_pool.shared_checkout_with_component.${componentId}`;
     const component = Object.hasOwn(config.components, componentId) ? config.components[componentId] : undefined;
-    if (!laptopPool?.components.includes(componentId) || component?.language !== "node" || component.services?.postgres) {
-      issues.push({ path, message: "Select a Node component in the laptop pool without a database service", severity: "error" });
+    const supported = component?.language === "node" || (component?.language === "python" && component.docker);
+    if (!laptopPool?.components.includes(componentId) || !supported || component?.services?.postgres) {
+      issues.push({ path, message: "Select a Node or Python Docker component in the laptop pool without a database service", severity: "error" });
     }
     for (const id of gates) {
       const gate = Object.hasOwn(config.gates, id) ? config.gates[id] : undefined;
