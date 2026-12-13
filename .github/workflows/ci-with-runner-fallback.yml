@@ -19,6 +19,10 @@ on:
         description: Distinct laptop runners needed to let additional checks queue. Zero requires assignment for every check.
         type: number
         default: 0
+    outputs:
+      can_attest_pr:
+        description: The PR targets a branch with checks eligible for reuse.
+        value: ${{ jobs.hosted.outputs.can_attest_pr }}
 
 jobs:
   hosted:
