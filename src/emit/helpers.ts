@@ -73,7 +73,13 @@ const LOCAL_PNPM_STORE = String.raw`pba_store="$RUNNER_TOOL_CACHE/pba-pnpm-store
 printf '%s=%s\n' npm_config_store_dir "$pba_store" pnpm_config_store_dir "$pba_store" >> "$GITHUB_ENV"`;
 
 /** pnpm/action-setup + setup-node with pnpm cache scoped to a workspace. */
-export function setupNodeSteps(dir: string, defaults: Defaults, runner?: Defaults["runner"], cache = true): Step[] {
+export function setupNodeSteps(
+  dir: string,
+  defaults: Defaults,
+  runner?: Defaults["runner"],
+  cache = true,
+  cachePath = `${dir}/pnpm-lock.yaml`,
+): Step[] {
   const localStore = runner !== undefined && usesPbaRunnerPool(runner);
   const pnpmSetup: Step = { name: "Setup pnpm", uses: SETUP_PNPM };
   // Only pass `version` when pinned; otherwise action-setup reads
@@ -93,7 +99,7 @@ export function setupNodeSteps(dir: string, defaults: Defaults, runner?: Default
       with: {
         "node-version": defaults.node,
         ...(localStore ? { "package-manager-cache": false } : {}),
-        ...(!localStore && cache ? { cache: "pnpm", "cache-dependency-path": `${dir}/pnpm-lock.yaml` } : {}),
+        ...(!localStore && cache ? { cache: "pnpm", "cache-dependency-path": cachePath } : {}),
       },
     },
   ];

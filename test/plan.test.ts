@@ -303,6 +303,17 @@ test("command gate: environment binds + multi-dir installs", () => {
   assert.match(lic.script, /cd "server" && pnpm install/);
   assert.match(lic.script, /cd "app" && pnpm install/);
   assert.match(lic.script, /cd "server" && pnpm run gen:licenses:check/);
+  const expectedCachePath = "server/pnpm-lock.yaml\napp/pnpm-lock.yaml";
+  assert.equal(lic.cache_path, expectedCachePath);
+
+  const job = buildCiWorkflow(config).jobs.licenses!;
+  assert.ok("steps" in job);
+  const setupNode = job.steps.find(({ name }) => name === "Setup Node");
+  assert.deepEqual(setupNode?.with, {
+    "node-version": config.defaults.node,
+    cache: "pnpm",
+    "cache-dependency-path": expectedCachePath,
+  });
 });
 
 test("no event context → every gate included (local/test runs)", () => {
