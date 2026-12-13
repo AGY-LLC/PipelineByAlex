@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { parse } from "yaml";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { buildPlan } from "../src/plan.js";
@@ -89,7 +91,7 @@ test("untrusted events and missing, failed, or malformed evidence use fresh Dock
   assert.deepEqual(prepareAiEvidence(pullEnv, pull, () => JSON.stringify({ truncated: true })), {});
 });
 
-test("the hosted plan reuses just the unchanged AI gate on the exact approved PR checkout", () => {
+test("the parallel hosted plan hands off only the known AI gate for Nisatsu staging PRs", () => {
   const gate = { type: "command", setup: "none", install: false, dir: "ai-service", run: "bash ../scripts/ci-ai-verification.sh" };
   function makeConfig(override = {}) {
     const { config, issues } = parseConfig({
@@ -106,21 +108,39 @@ test("the hosted plan reuses just the unchanged AI gate on the exact approved PR
     event: "pull_request",
     baseRef: "staging",
     repository: repo.full_name,
-    checkoutSha: sha("b"),
-    verifiedNisatsuAiHead: sha("b"),
+    nisatsuAiInParallel: true,
   };
   const plan = buildPlan(makeConfig(), pullEnv.GITHUB_REF, options);
-  const full = buildPlan(makeConfig(), pullEnv.GITHUB_REF, { ...options, verifiedNisatsuAiHead: undefined });
+  const full = buildPlan(makeConfig(), pullEnv.GITHUB_REF, { ...options, nisatsuAiInParallel: false });
   assert.deepEqual(plan, { ...full, gates: full.gates.filter(({ id }) => id !== "ai-service") });
   for (const override of [
     { baseRef: "main" },
     { event: "push" },
     { repository: "AGY-LLC/example" },
-    { checkoutSha: sha("a") },
   ]) {
     assert.ok(buildPlan(makeConfig(), pullEnv.GITHUB_REF, { ...options, ...override }).gates.some(({ id }) => id === "ai-service"));
   }
   for (const changes of [{ run: "changed" }, { environment: "staging" }, { runner: "ubuntu-24.04-arm" }]) {
     assert.ok(buildPlan(makeConfig(changes), pullEnv.GITHUB_REF, options).gates.some(({ id }) => id === "ai-service"));
   }
+});
+
+test("the PR pipeline starts independently and its verifier requires exact evidence or completed Docker CI", () => {
+  const workflow = parse(readFileSync(".github/workflows/pipeline-pr-ci-reuse.yml", "utf8"));
+  assert.equal(workflow.jobs.pipeline.needs, "prepare");
+  assert.deepEqual(workflow.jobs.verify.needs, ["pipeline", "ai-evidence", "ai-docker"]);
+  assert.equal(workflow.jobs["ai-docker"].needs, "ai-evidence");
+  const verify = workflow.jobs.verify.steps[0].run;
+  function status(evidence: string, build: string, pipeline = "success", enabled = "true") {
+    return spawnSync("sh", ["-ec", verify], {
+      env: { ...process.env, GITHUB_SHA: sha("a"), PIPELINE_RESULT: pipeline, VERIFY_AI: enabled,
+        VERIFIED_AI_HEAD: evidence, AI_DOCKER_RESULT: build },
+    }).status;
+  }
+  assert.equal(status(sha("a"), "skipped"), 0);
+  assert.equal(status("", "success"), 0);
+  assert.equal(status(sha("b"), "skipped"), 1);
+  assert.equal(status("", "failure"), 1);
+  assert.equal(status(sha("a"), "skipped", "failure"), 1);
+  assert.equal(status("", "skipped", "success", "false"), 0);
 });

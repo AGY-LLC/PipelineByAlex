@@ -141,8 +141,7 @@ function cmdPlan(args: Args): void {
     managedLaptopAttempt: mode === "pool-only",
     checkoutTree: mode === "as-configured" ? process.env.PBA_CHECKOUT_TREE : undefined,
     verifiedPullRequestTree: mode === "as-configured" ? process.env.PBA_VERIFIED_PR_TREE : undefined,
-    checkoutSha: process.env.PBA_CHECKOUT_SHA,
-    verifiedNisatsuAiHead: mode === "as-configured" ? process.env.PBA_VERIFIED_NISATSU_AI_HEAD : undefined,
+    nisatsuAiInParallel: mode === "as-configured" && process.env.PBA_NISATSU_AI_IN_PARALLEL === "true",
   });
   const jobs = selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool);
   if (mode === "pool-only") jobs.components = combineLaptopTestShards(config, jobs.components);

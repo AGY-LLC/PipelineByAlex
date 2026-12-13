@@ -2,16 +2,17 @@ name: pba PR CI with source-tree reuse
 
 on:
   workflow_call:
+    inputs:
+      verify_nisatsu_ai_in_parallel:
+        description: Check the Nisatsu AI Docker gate alongside the PR pipeline.
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   prepare:
-    if: >-
-      github.event_name == 'merge_group' ||
-      (github.event_name == 'pull_request' && github.repository == 'AGY-LLC/nisatsu' &&
-        github.base_ref == 'staging' && github.event.pull_request.user.login != 'dependabot[bot]' &&
-        github.event.pull_request.head.repo.id == github.event.repository.id)
+    if: github.event_name == 'merge_group'
     runs-on: ubuntu-slim
     timeout-minutes: 2
     permissions:
@@ -19,7 +20,6 @@ jobs:
       attestations: read
     outputs:
       verified_tree: ${{ steps.evidence.outputs.verified_tree }}
-      verified_ai_head: ${{ steps.ai.outcome == 'success' && steps.ai.outputs.verified_head || '' }}
     steps:
       - name: Check out the pinned evidence tool
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -30,20 +30,44 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Resolve the PR receipt from the exact event head
-        if: github.event_name == 'merge_group' && steps.receipt_tool.outcome == 'success'
+        if: steps.receipt_tool.outcome == 'success'
         id: evidence
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: node .github/scripts/pr-ci-evidence.mjs
+
+  ai-evidence:
+    if: inputs.verify_nisatsu_ai_in_parallel
+    runs-on: ubuntu-slim
+    timeout-minutes: 1
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      verified_head: ${{ steps.ai.outcome == 'success' && steps.ai.outputs.verified_head || '' }}
+    steps:
+      - name: Check out the pinned evidence tool
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
       - name: Look up a protected staging AI receipt
-        if: github.event_name == 'pull_request' && steps.receipt_tool.outcome == 'success'
         id: ai
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/nisatsu-ai-evidence.mjs
+
+  ai-docker:
+    needs: ai-evidence
+    if: >-
+      !cancelled() && inputs.verify_nisatsu_ai_in_parallel &&
+      (needs.ai-evidence.result != 'success' || needs.ai-evidence.outputs.verified_head != github.sha)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/nisatsu-ai-docker.yml
 
   pipeline:
     needs: prepare
@@ -56,10 +80,10 @@ jobs:
     with:
       use_workflow_pin: true
       verified_pr_tree: ${{ needs.prepare.outputs.verified_tree }}
-      verified_nisatsu_ai_head: ${{ needs.prepare.outputs.verified_ai_head }}
+      nisatsu_ai_in_parallel: ${{ inputs.verify_nisatsu_ai_in_parallel }}
 
   verify:
-    needs: pipeline
+    needs: [pipeline, ai-evidence, ai-docker]
     if: always()
     runs-on: ubuntu-slim
     timeout-minutes: 2
@@ -68,10 +92,18 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - name: Require the pipeline to pass
+      - name: Require the pipeline and AI verification to pass
         env:
           PIPELINE_RESULT: ${{ needs.pipeline.result }}
-        run: test "$PIPELINE_RESULT" = success
+          VERIFY_AI: ${{ inputs.verify_nisatsu_ai_in_parallel }}
+          VERIFIED_AI_HEAD: ${{ needs.ai-evidence.result == 'success' && needs.ai-evidence.outputs.verified_head || '' }}
+          AI_DOCKER_RESULT: ${{ needs.ai-docker.result }}
+        run: |
+          set -eu
+          test "$PIPELINE_RESULT" = success
+          if [ "$VERIFY_AI" = true ] && [ "$VERIFIED_AI_HEAD" != "$GITHUB_SHA" ]; then
+            test "$AI_DOCKER_RESULT" = success
+          fi
       - name: Check out the pinned evidence tool
         if: github.event_name == 'pull_request' && needs.pipeline.outputs.can_attest_pr == 'true'
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7

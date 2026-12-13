@@ -46,8 +46,7 @@ export interface PlanOptions {
   managedLaptopAttempt?: boolean;
   checkoutTree?: string;
   verifiedPullRequestTree?: string;
-  checkoutSha?: string;
-  verifiedNisatsuAiHead?: string;
+  nisatsuAiInParallel?: boolean;
   headRef?: string;
   verifiedStagingRun?: string;
 }
@@ -606,11 +605,10 @@ function gateApplies(gate: Gate, event?: string, baseRef?: string): boolean {
   return true;
 }
 
-function canReuseNisatsuAi(config: Config, ref: string, baseRef: string | undefined, opts: PlanOptions): boolean {
+function nisatsuAiIsInParallel(config: Config, ref: string, baseRef: string | undefined, opts: PlanOptions): boolean {
   const gate = config.gates["ai-service"];
-  return opts.repository?.toLowerCase() === "agy-llc/nisatsu" &&
+  return opts.nisatsuAiInParallel === true && opts.repository?.toLowerCase() === "agy-llc/nisatsu" &&
     opts.event === "pull_request" && baseRef === "staging" && /^refs\/pull\/[1-9][0-9]*\/merge$/.test(ref) &&
-    /^(?!0{40}$)[a-f0-9]{40}$/.test(opts.checkoutSha ?? "") && opts.checkoutSha === opts.verifiedNisatsuAiHead &&
     gate?.type === "command" && gate.dir === "ai-service" && gate.setup === "none" && !gate.install &&
     !gate.environment && !gate.full_history && (gate.runner ?? config.defaults.runner) === "ubuntu-26.04" &&
     gate.run === "bash ../scripts/ci-ai-verification.sh";
@@ -631,9 +629,9 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
   const components = Object.entries(config.components)
     .filter(([id]) => !verifiedPR?.components.includes(id))
     .map(([id, comp]) => componentEntry(id, comp, config, laptopComponents.has(id)));
-  const verifiedAi = canReuseNisatsuAi(config, ref, baseRef, opts);
+  const parallelAi = nisatsuAiIsInParallel(config, ref, baseRef, opts);
   const gates = Object.entries(config.gates)
-    .filter(([id, gate]) => !(verifiedAi && id === "ai-service") &&
+    .filter(([id, gate]) => !(parallelAi && id === "ai-service") &&
       !verifiedPR?.gates.includes(id) && gateApplies(gate, gateEvent, baseRef))
     .map(([id, gate]) => gateEntry(id, gate, config));
   const smoke = Object.entries(config.smoke)
