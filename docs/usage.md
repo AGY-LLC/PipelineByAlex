@@ -257,11 +257,12 @@ Use the optional `runner_labels` mapping to assign selected checks to
 specific slots. Each label is required in addition to the pool labels in
 laptop CI. Ordinary CI and hosted fallback use their configured runner.
 
-When selected Node command gates use the same slot, list them under
+When selected command gates use the same slot, list them under
 `ci.laptop_pool.shared_checkout_gates` to run their scripts in one laptop
-job. Use gates that can share a checkout and Node setup. Each gate runs in
-its own shell and any failed gate fails the job. Hosted fallback runs the
-individual gates on their configured runners.
+job. Use gates that can share a checkout and have `setup: node` or
+`setup: none`. The shared job sets up Node when any gate needs it. Each gate
+runs in its own shell and any failed gate fails the job. Hosted fallback runs
+the individual gates with their original setup and runners.
 
 Use `shared_checkout_with_component` to run Node command gates in the same
 laptop job as a Node component. Select the component and gates in the laptop
