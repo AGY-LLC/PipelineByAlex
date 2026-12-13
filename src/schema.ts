@@ -247,6 +247,10 @@ export const deployBranchSchema = z
     needs_ci: z.array(z.string()).default([]),
     // Ordered target names. Order IS the needs chain: order[i] needs order[i-1].
     order: z.array(z.string()).min(1),
+    // Reusable deploy jobs can prepare Prisma and Vercel dependencies during the leading Fly target.
+    prepare_dependencies: z.boolean().optional(),
+    // Reusable staging deploys can build Vercel during the leading Fly target.
+    overlap_vercel_build: z.boolean().optional(),
     // Optional health probe step after the whole chain finishes.
     verify: z.string().optional(),
   })
@@ -326,6 +330,18 @@ export type Central = z.infer<typeof centralSchema>;
 export type SmokeSuite = z.infer<typeof smokeSuiteSchema>;
 export type ComponentStep = z.infer<typeof componentStep>;
 
+export function stagingVercelBuildTarget(config: Config, branch: string) {
+  const deploy = config.deploy[branch];
+  if (branch !== "staging" || deploy?.on !== "push" || deploy.order.length !== 3) return;
+
+  const [fly, migration, web] = deploy.order.map((id) => config.targets[id]);
+  if (fly?.type !== "fly" || migration?.type !== "prisma-migrate" || web?.type !== "vercel") return;
+  if (fly.environment !== "staging" || migration.environment !== "staging" || web.environment !== "staging") return;
+  if (web.mode !== "cli" || web.target !== "staging" || !web.health?.startsWith("https://")) return;
+  if (!fly.health || !fly.health.startsWith("/") || web.dir.startsWith("/") || web.dir.split("/").includes("..")) return;
+  return web;
+}
+
 // Default step lists per language when `steps` is omitted.
 export const DEFAULT_STEPS: Record<Component["language"], ComponentStep[]> = {
   node: ["install", "typecheck", "lint", "test"],
@@ -380,6 +396,13 @@ export function parseConfig(raw: unknown): ParseResult {
   // Deploy chains: every needs_ci must be a real CI job; every order entry a
   // real target; vercel git-integration in an order is a no-op gate (warn).
   for (const [branch, dep] of Object.entries(config.deploy)) {
+    if (dep.overlap_vercel_build && !stagingVercelBuildTarget(config, branch)) {
+      issues.push({
+        path: `deploy.${branch}.overlap_vercel_build`,
+        message: "Requires a staging push chain of Fly, Prisma and Vercel CLI, all in staging, with Fly and web health checks.",
+        severity: "error",
+      });
+    }
     for (const need of dep.needs_ci) {
       if (!ciJobIds.has(need)) {
         issues.push({

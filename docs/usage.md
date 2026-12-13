@@ -148,6 +148,31 @@ Before the first deploy run, make sure this repo can see the secrets *its*
 - The `plan` job log prints the matrices derived from `pba.yml` — the quickest
   way to confirm the interpreter read the config correctly.
 
+### Prepare dependencies during a Fly deploy
+
+Set `prepare_dependencies: true` in a reusable workflow’s `deploy.<branch>`
+entry if its chain starts with a Fly target. The deploy job installs the
+selected Prisma workspaces’ dependencies and the pinned Vercel CLI while
+Fly deploys. The job waits for the Fly target and the install before it
+runs migrations or deploys the rest of the chain. Use separate directories
+for Fly’s build context and the Prisma workspaces. The Prisma install scripts
+must be able to run before the Fly service becomes healthy.
+
+### Build Vercel while Fly deploys to staging
+
+In a reusable workflow, `deploy.staging.overlap_vercel_build: true` starts the
+Vercel CLI build during the leading Fly deploy. Use the ordered Fly, Prisma,
+and Vercel CLI targets in the `staging` environment, with health checks for Fly
+and the web app. The web target must point to Vercel’s `staging` environment.
+Use this setting for builds that can finish before the new services or database
+schema are live.
+
+The build uses a separate checkout of the exact staging revision. The deploy job
+waits for a successful build and the Fly health check, then applies and checks
+migrations, publishes the prebuilt output, and checks the deployed web app. This
+setting takes precedence over `prepare_dependencies`. The isolated Nisatsu
+Sentry build uses its existing sequence.
+
 ---
 
 ## First-run troubleshooting

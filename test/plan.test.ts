@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseConfig } from "../src/schema.js";
 import { buildPlan } from "../src/plan.js";
 
@@ -83,6 +87,74 @@ test("deploy plan: matching ref → ordered chain + environment", () => {
   const migrate = d.script.indexOf("Migrate database");
   const vercel = d.script.indexOf("Deploy to Vercel");
   assert.ok(fly >= 0 && migrate > fly && vercel > migrate);
+  assert.doesNotMatch(d.script, /Prepare deployment dependencies/);
+});
+
+test("dependency preparation overlaps Fly and gates migrations and Vercel on both results", (t) => {
+  const config = cfg();
+  config.deploy.staging = { ...config.deploy.main!, prepare_dependencies: true };
+  const { script } = buildPlan(config, "refs/heads/staging", { event: "push" }).deploy;
+  assert.equal(script.match(/pnpm install --frozen-lockfile/g)?.length, 1);
+  assert.equal(script.match(/npm install --global vercel@55\.0\.0/g)?.length, 1);
+
+  const commands = `
+    wait_for() {
+      for (( attempt=0; attempt<100; attempt++ )); do
+        if [[ -e "$1" ]]; then return 0; fi
+        sleep 0.02
+      done
+      return 97
+    }
+    docker() {
+      echo fly-started
+      touch "$FIXTURE/fly-started"
+      wait_for "$FIXTURE/install-started" || return
+      echo fly-deployed
+    }
+    pnpm() {
+      if [[ "$1" == install ]]; then
+        wait_for "$FIXTURE/fly-started" || return
+        echo prisma-install
+        touch "$FIXTURE/install-started"
+        [[ "$FAULT" != install ]] || return 23
+      else
+        echo "$2"
+      fi
+    }
+    npm() { echo vercel-install; }
+    curl() {
+      echo fly-health
+      [[ "$FAULT" != fly ]] || return 28
+    }
+    vercel() { echo "vercel $1"; }
+  `;
+  for (const [fault, status] of [["none", 0], ["install", 23], ["fly", 28]] as const) {
+    const root = mkdtempSync(join(tmpdir(), "pba-deploy-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, "server"));
+    const result = spawnSync("bash", ["-c", commands + script], {
+      cwd: root, encoding: "utf8", timeout: 5000,
+      env: { PATH: process.env.PATH, FAULT: fault, FIXTURE: root, VERCEL_TOKEN: "fixture" },
+    });
+    if (result.error) throw result.error;
+    assert.equal(result.status, status, result.stdout + result.stderr);
+    assert.match(result.stdout, /fly-started[\s\S]*prisma-install[\s\S]*fly-deployed/);
+    if (status === 0) {
+      assert.match(result.stdout, /fly-health[\s\S]*db:migrate:deploy[\s\S]*db:migrate:status[\s\S]*vercel pull[\s\S]*vercel build[\s\S]*vercel deploy/);
+      assert.match(result.stdout, /vercel-install[\s\S]*db:migrate:deploy/);
+    } else {
+      assert.doesNotMatch(result.stdout, /db:migrate:deploy|vercel pull/);
+    }
+  }
+});
+
+test("dependency preparation uses separate Fly and Prisma workspaces", () => {
+  const config = cfg();
+  config.deploy.main!.prepare_dependencies = true;
+  config.targets["fly-prod"]!.dir = ".";
+  const { script } = buildPlan(config, "refs/heads/main", { event: "push" }).deploy;
+  assert.doesNotMatch(script, /Prepare deployment dependencies/);
+  assert.match(script, /Deploy my-app to Fly[\s\S]*Migrate database[\s\S]*pnpm install --frozen-lockfile/);
 });
 
 test("vercel target: production uses --prod, custom env uses --target", () => {
@@ -328,6 +400,18 @@ test("Sentry opt-in has no effect for no opt-in, other repos, non-push events, a
     assert.match(plan.script, /vercel build --target=staging/);
   }
   assert.equal(buildPlan(config, "refs/heads/main", sentryOptions).deploy.afterSentryBuild, undefined);
+});
+
+test("dependency preparation supports the split staging Vercel build", () => {
+  const config = stagingSentryConfig();
+  config.targets["fly-staging"] = { ...config.targets["fly-prod"]!, environment: "staging" };
+  config.deploy.staging!.order.unshift("fly-staging");
+  config.deploy.staging!.prepare_dependencies = true;
+  const plan = buildPlan(config, "refs/heads/staging", sentryOptions).deploy;
+  assert.equal(plan.script.match(/npm install --global vercel/g)?.length, 1);
+  assert.match(plan.script, /Deployment dependencies ready[\s\S]*db:migrate:deploy[\s\S]*vercel pull/);
+  assert.doesNotMatch(plan.script, /vercel build|vercel deploy/);
+  assert.match(plan.afterSentryBuild ?? "", /vercel deploy --prebuilt --target=staging/);
 });
 
 test("Sentry opt-in fails planning before deploy if the target or Environment changes", () => {
