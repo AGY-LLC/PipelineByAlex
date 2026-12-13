@@ -1,0 +1,147 @@
+name: Benchmark the PipelineByAlex aggregate verifier
+on:
+  push:
+    branches:
+      - codex/pba-slim-ci-verifier-proof-20261213
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-slim
+    permissions: {}
+    outputs:
+      components: ${{ steps.fixture.outputs.components }}
+      gates: ${{ steps.fixture.outputs.gates }}
+      staging_config_hash: ${{ steps.fixture.outputs.digest }}
+    steps:
+      - id: fixture
+        shell: bash
+        run: |
+          printf '%s\n' 'components=[{"id":"fixture"}]' 'gates=[{"id":"fixture"}]' 'digest=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' >> "$GITHUB_OUTPUT"
+  test:
+    needs:
+      - plan
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      - run: "true"
+  gates:
+    needs:
+      - plan
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      - run: "true"
+  verify-baseline:
+    name: Standard verify (${{ matrix.sample }})
+    needs:
+      - plan
+      - test
+      - gates
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Harden runner
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+        with:
+          egress-policy: audit
+      - name: Enforce required outcomes
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          GATES_RESULT: ${{ needs.gates.result }}
+          COMPONENTS_PLANNED: ${{ needs.plan.outputs.components != '[]' }}
+          GATES_PLANNED: ${{ needs.plan.outputs.gates != '[]' }}
+        shell: bash
+        run: >
+          set -euo pipefail
+
+          [ "$PLAN_RESULT" = "success" ] || {
+            echo "Plan result must be success; got $PLAN_RESULT" >&2
+            exit 1
+          }
+
+          require_result() {
+            local job="$1" result="$2" planned="$3"
+            if [ "$result" = "success" ] || { [ "$result" = "skipped" ] && [ "$planned" = "false" ]; }; then
+              return
+            fi
+            printf 'CI prerequisite %s ended %s (work planned: %s)\n' "$job" "$result" "$planned" >&2
+            return 1
+          }
+
+          require_result test "$TEST_RESULT" "$COMPONENTS_PLANNED"
+
+          require_result gates "$GATES_RESULT" "$GATES_PLANNED"
+      - name: Record verified staging configuration
+        if: ${{ needs.plan.outputs.staging_config_hash != '' }}
+        env:
+          CONFIG_HASH: ${{ needs.plan.outputs.staging_config_hash }}
+        shell: bash
+        run: >
+          [[ "$CONFIG_HASH" =~ ^[0-9a-f]{64}$ ]]
+
+          printf '::notice title=PBA staging CI configuration::%s\n'
+          "$CONFIG_HASH"
+    strategy:
+      matrix:
+        sample:
+          - 1
+          - 2
+          - 3
+  verify-candidate:
+    name: Slim verify (${{ matrix.sample }})
+    needs:
+      - plan
+      - test
+      - gates
+    if: ${{ always() }}
+    runs-on: ubuntu-slim
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: Enforce required outcomes
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          GATES_RESULT: ${{ needs.gates.result }}
+          COMPONENTS_PLANNED: ${{ needs.plan.outputs.components != '[]' }}
+          GATES_PLANNED: ${{ needs.plan.outputs.gates != '[]' }}
+        shell: bash
+        run: >
+          set -euo pipefail
+
+          [ "$PLAN_RESULT" = "success" ] || {
+            echo "Plan result must be success; got $PLAN_RESULT" >&2
+            exit 1
+          }
+
+          require_result() {
+            local job="$1" result="$2" planned="$3"
+            if [ "$result" = "success" ] || { [ "$result" = "skipped" ] && [ "$planned" = "false" ]; }; then
+              return
+            fi
+            printf 'CI prerequisite %s ended %s (work planned: %s)\n' "$job" "$result" "$planned" >&2
+            return 1
+          }
+
+          require_result test "$TEST_RESULT" "$COMPONENTS_PLANNED"
+
+          require_result gates "$GATES_RESULT" "$GATES_PLANNED"
+      - name: Record verified staging configuration
+        if: ${{ needs.plan.outputs.staging_config_hash != '' }}
+        env:
+          CONFIG_HASH: ${{ needs.plan.outputs.staging_config_hash }}
+        shell: bash
+        run: >
+          [[ "$CONFIG_HASH" =~ ^[0-9a-f]{64}$ ]]
+
+          printf '::notice title=PBA staging CI configuration::%s\n'
+          "$CONFIG_HASH"
+    strategy:
+      matrix:
+        sample:
+          - 1
+          - 2
+          - 3
