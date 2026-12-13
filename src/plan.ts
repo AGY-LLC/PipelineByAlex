@@ -1,4 +1,8 @@
-import type { Component, Config, Gate, SmokeSuite, Target } from "./schema.js";
+import { pbaDockerCommands } from "./pba-docker.js";
+import { usesPbaRunnerPool, type Component, type Config, type Gate, type SmokeSuite, type Target } from "./schema.js";
+
+import { isAbsolute, relative, sep } from "node:path";
+import { vercelBuildChain } from "./schema.js";
 
 // ---------------------------------------------------------------------------
 // `pba plan` — the runtime interpreter.
@@ -17,6 +21,7 @@ export interface MatrixEntry {
   python: string;
   runner: string | string[];
   cache_path: string;
+  local_pnpm_store?: true;
   needs_db: boolean;
   // Git checkout depth for this job's checkout. 0 = full history (needed for
   // merge-base / append-only diffs); 1 = shallow (the default).
@@ -37,6 +42,12 @@ export interface PlanOptions {
   suite?: string; // run only this smoke suite (empty = all)
   repository?: string;
   nisatsuStagingSentry?: boolean;
+  verifiedMergeGroupRun?: string;
+  managedLaptopAttempt?: boolean;
+  checkoutTree?: string;
+  verifiedPullRequestTree?: string;
+  headRef?: string;
+  verifiedStagingRun?: string;
 }
 
 export interface DeployPlan {
@@ -56,10 +67,14 @@ export interface Plan {
   gates: MatrixEntry[];
   smoke: MatrixEntry[];
   deploy: DeployPlan;
+  canAttestPullRequest?: true;
 }
 
 const SH = "set -euo pipefail";
 const VERCEL_CLI_VERSION = "55.0.0";
+const INSTALL_VERCEL = `npm install --global vercel@${VERCEL_CLI_VERSION}`;
+const INSTALL_MIGRATION_DEPS = "pnpm install --frozen-lockfile";
+const MIGRATION_OUTPUT = '"$pba_web_temp/migration.log"';
 
 /** The pnpm version to pin in action-setup, or "" to let it read packageManager. */
 function pnpmVersion(config: Config): string {
@@ -109,8 +124,12 @@ function nodeComponentScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function pythonDockerScript(comp: Component): string {
+function pythonDockerScript(comp: Component, sharedDaemon: boolean): string {
   const docker = comp.docker!;
+  if (docker.verify || sharedDaemon) {
+    const { builds, test } = pbaDockerCommands(docker, comp.dir);
+    return [SH, ...builds.map(({ run }) => run), ...(test ? [test] : [])].join("\n");
+  }
   const ctx = docker.context ?? comp.dir;
   const img = imageName(comp.dir);
   const lines = [SH];
@@ -131,7 +150,7 @@ function pythonPlainScript(comp: Component): string {
   return lines.join("\n");
 }
 
-function componentEntry(id: string, comp: Component, config: Config): MatrixEntry {
+function componentEntry(id: string, comp: Component, config: Config, managedLaptop: boolean): MatrixEntry {
   const runner = comp.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
   const python = comp.python ?? config.defaults.python;
@@ -150,6 +169,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
       cache_path: `${comp.dir}/pnpm-lock.yaml`,
       needs_db,
       ...common,
+      ...(usesPbaRunnerPool(runner) ? { local_pnpm_store: true as const } : {}),
       script: nodeComponentScript(comp),
     };
   }
@@ -164,7 +184,7 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
       cache_path: "",
       needs_db,
       ...common,
-      script: pythonDockerScript(comp),
+      script: pythonDockerScript(comp, managedLaptop || usesPbaRunnerPool(runner)),
     };
   }
   return {
@@ -180,15 +200,48 @@ function componentEntry(id: string, comp: Component, config: Config): MatrixEntr
   };
 }
 
+/** Use a single Node test invocation for each configured group on the managed laptop. */
+export function combineLaptopTestShards(config: Config, entries: MatrixEntry[]): MatrixEntry[] {
+  const groups = config.ci.laptop_pool?.combine_test_shards;
+  if (!groups) return entries;
+
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const runnerLabels = ({ runner }: MatrixEntry) =>
+    JSON.stringify((Array.isArray(runner) ? [...runner] : [runner]).sort());
+
+  for (const [id, { shards, selector, full_value }] of Object.entries(groups)) {
+    const primary = byId.get(id);
+    if (!primary || shards.some((shard) => !byId.has(shard))) continue;
+    const primaryLabels = runnerLabels(primary);
+    if (shards.some((shard) => runnerLabels(byId.get(shard)!) !== primaryLabels)) {
+      throw new Error(`Combined test shards for "${id}" must use the same laptop runner labels`);
+    }
+
+    const component = config.components[id]!;
+    const env = { ...component.env, test: { ...component.env?.test, [selector]: full_value } };
+    byId.set(id, { ...primary, script: nodeComponentScript({ ...component, env }) });
+    for (const shard of shards) byId.delete(shard);
+  }
+
+  return [...byId.values()];
+}
+
 // ---- gate scripts ---------------------------------------------------------
 
 function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
-  const runner = config.defaults.runner;
+  const runner = gate.runner ?? config.defaults.runner;
   const node = String(config.defaults.node);
   const python = config.defaults.python;
 
   // Defaults shared by the typed gates (audit / drift): shallow, no env.
-  const common = { fetch_depth: 1, environment: "", pnpm: pnpmVersion(config) };
+  const nodeGate = gate.type !== "command" || gate.setup === "node";
+  const localPnpmStore = nodeGate && usesPbaRunnerPool(runner) ? { local_pnpm_store: true as const } : {};
+  const common = {
+    fetch_depth: 1,
+    environment: "",
+    pnpm: pnpmVersion(config),
+    ...localPnpmStore,
+  };
 
   if (gate.type === "pnpm-audit") {
     const blocks = gate.dirs.map((dir) =>
@@ -255,11 +308,12 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
     node,
     python,
     runner,
-    cache_path: gate.setup === "node" ? `${gate.dir}/pnpm-lock.yaml` : "",
+    cache_path: gate.setup === "node" && gate.cache !== false ? `${gate.dir}/pnpm-lock.yaml` : "",
     needs_db: false,
     fetch_depth: gate.full_history ? 0 : 1,
     environment: gate.environment ?? "",
     pnpm: pnpmVersion(config),
+    ...localPnpmStore,
     script: lines.join("\n"),
   };
 }
@@ -301,10 +355,11 @@ function smokeEntry(id: string, suite: SmokeSuite, config: Config): MatrixEntry 
 // ---- deploy scripts -------------------------------------------------------
 
 function flyScript(t: Extract<Target, { type: "fly" }>): string {
+  const dnsFlag = t.dns_checks === false ? " --dns-checks=false" : "";
   const lines = [
     `echo "▶ Deploy ${t.app} to Fly"`,
     `docker run --rm -e FLY_API_TOKEN -v "$PWD:/workspace" -w "/workspace/${t.dir}" \\`,
-    `  ghcr.io/superfly/flyctl:latest deploy --remote-only --config ${t.config} --app "${t.app}"`,
+    `  ghcr.io/superfly/flyctl:latest deploy --remote-only${dnsFlag} --config ${t.config} --app "${t.app}"`,
   ];
   if (t.health !== false) {
     lines.push(
@@ -316,7 +371,8 @@ function flyScript(t: Extract<Target, { type: "fly" }>): string {
 
 function vercelScript(
   t: Extract<Target, { type: "vercel" }>,
-  phase: "full" | "before-build" | "after-build" = "full",
+  phase: "full" | "before-build" | "build" | "after-build" = "full",
+  installDependencies = true,
 ): string {
   if (t.mode === "git-integration") {
     const lines = [`echo "▶ Vercel (git-integration — not gated by this job)"`];
@@ -333,20 +389,58 @@ function vercelScript(
   const inner = [cd(t.dir)];
   const lines: string[] = [];
   if (phase !== "after-build") {
-    lines.push(`echo "▶ Deploy to Vercel"`, `npm install --global vercel@${VERCEL_CLI_VERSION}`);
+    lines.push(phase === "build" ? `echo "▶ Build Vercel ${target}"` : 'echo "▶ Deploy to Vercel"');
+    if (installDependencies) lines.push(INSTALL_VERCEL);
     inner.push(`vercel pull --yes --environment=${target} --token=$VERCEL_TOKEN`);
   }
-  if (phase === "full") inner.push(`vercel build ${flag}--token=$VERCEL_TOKEN`);
-  if (phase !== "before-build") {
+  if (phase === "full" || phase === "build") inner.push(`vercel build ${flag}--token=$VERCEL_TOKEN`);
+  if (phase === "full" || phase === "after-build") {
     inner.push(`vercel deploy --prebuilt ${flag}--token=$VERCEL_TOKEN`);
     if (t.health) inner.push(`curl -fsSL --retry 5 --retry-delay 5 --max-time 10 "${t.health}"`);
   }
   return [...lines, `( ${inner.join(" && ")} )`].join("\n");
 }
 
-function migrateScript(t: Extract<Target, { type: "prisma-migrate" }>): string {
+function startVercelBuild(
+  target: Extract<Target, { type: "vercel" }>,
+  branch: string,
+  production?: { installs: string[]; migrationDir: string },
+): string[] {
+  return [
+    'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
+    'git diff --quiet HEAD --',
+    'pba_web_origin="$(git remote get-url origin)"',
+    'pba_web_temp="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pba-web-build.XXXXXX")"',
+    "pba_web_build_pid=",
+    `trap 'if [ -n "$pba_web_build_pid" ]; then wait "$pba_web_build_pid" || true; fi; rm -rf -- "$pba_web_temp"' EXIT`,
+    "(",
+    ...(production ? [
+      '  echo "▶ Prepare deployment dependencies"',
+      `  ${production.installs.join(" && ")}`,
+      `  if ! ( ${cd(production.migrationDir)} && timeout 15s pnpm run db:migrate:status ); then`,
+      '    echo "▶ Build Vercel after migrations"',
+      "    exit 0",
+      "  fi",
+    ] : []),
+    '  git clone --quiet --shared --no-checkout -- "$PWD" "$pba_web_temp/checkout"',
+    '  cd "$pba_web_temp/checkout"',
+    '  git remote set-url origin "$pba_web_origin"',
+    `  git checkout --quiet -B ${branch} "$GITHUB_SHA"`,
+    vercelScript(target, "build", !production),
+    ...(production ? ['  touch "$pba_web_temp/build-ready"'] : []),
+    ") &",
+    "pba_web_build_pid=$!",
+  ];
+}
+
+function migrateScript(
+  t: Extract<Target, { type: "prisma-migrate" }>,
+  installDependencies = true,
+  captureOutput = false,
+): string {
   // DATABASE_URL / DIRECT_URL come from the bound GitHub Environment's secrets.
-  const inner = [cd(t.dir), "pnpm install --frozen-lockfile"];
+  const inner = [cd(t.dir)];
+  if (installDependencies) inner.push(INSTALL_MIGRATION_DEPS);
   if (t.render_sql) {
     // Print the pending migration SQL before applying, for an auditable record
     // in the job log. Replays migrations against the shadow DB the deploy job
@@ -356,7 +450,8 @@ function migrateScript(t: Extract<Target, { type: "prisma-migrate" }>): string {
       `(pnpm exec prisma migrate diff --from-config-datasource --to-migrations prisma/migrations --script || echo '(no diff / unavailable)')`,
     );
   }
-  inner.push("pnpm run db:migrate:deploy", "pnpm run db:migrate:status");
+  const deploy = "pnpm run db:migrate:deploy";
+  inner.push(captureOutput ? `${deploy} | tee ${MIGRATION_OUTPUT}` : deploy, "pnpm run db:migrate:status");
   if (t.health) inner.push(`curl -fsSL --retry 5 --retry-delay 5 --max-time 10 "${t.health}"`);
   return [`echo "▶ Migrate database"`, `( ${inner.join(" && ")} )`].join("\n");
 }
@@ -370,25 +465,45 @@ function easScript(t: Extract<Target, { type: "eas" }>): string {
   return [`echo "▶ EAS build (${t.platform}, ${t.profile})"`, `( ${inner.join(" && ")} )`].join("\n");
 }
 
-function targetScript(t: Target): string {
+function targetScript(t: Target, installDependencies: boolean): string {
   switch (t.type) {
     case "fly":
       return flyScript(t);
     case "vercel":
-      return vercelScript(t);
+      return vercelScript(t, "full", installDependencies);
     case "prisma-migrate":
-      return migrateScript(t);
+      return migrateScript(t, installDependencies);
     case "eas":
       return easScript(t);
   }
 }
 
+function overlapsDirectory(left: string, right: string): boolean {
+  return [relative(left, right), relative(right, left)].some((path) =>
+    path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path),
+  );
+}
+
+function deployDependencyInstalls(config: Config, order: string[], flyDir: string): string[] {
+  const commands = new Set<string>();
+  for (const id of order) {
+    const target = config.targets[id];
+    if (target?.type === "prisma-migrate") {
+      // A package install must not change files under Fly's build context.
+      if (overlapsDirectory(flyDir, target.dir)) return [];
+      commands.add(`( ${cd(target.dir)} && ${INSTALL_MIGRATION_DEPS} )`);
+    }
+    if (target?.type === "vercel" && target.mode === "cli") commands.add(INSTALL_VERCEL);
+  }
+  return [...commands];
+}
+
 function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): DeployPlan {
   // Find the push branch whose ref matches (deploy is push-driven in v1).
-  let matched: { branch: string; order: string[] } | null = null;
+  let matched: Config["deploy"][string] | undefined;
   for (const [branch, dep] of Object.entries(config.deploy)) {
     if (dep.on === "push" && ref === `refs/heads/${branch}`) {
-      matched = { branch, order: dep.order };
+      matched = dep;
       break;
     }
   }
@@ -401,6 +516,28 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
   const parts: string[] = [SH];
   const split = opts.nisatsuStagingSentry === true && opts.event === "push" &&
     opts.repository?.toLowerCase() === "agy-llc/nisatsu" && ref === "refs/heads/staging";
+  const branch = ref.slice("refs/heads/".length);
+  const webChain = !split && matched.overlap_vercel_build && opts.event === "push"
+    ? vercelBuildChain(config, branch)
+    : undefined;
+  const productionWeb = branch === "main" ? webChain : undefined;
+  const leadingTarget = config.targets[matched.order[0]!];
+  const installs = (productionWeb || (!webChain && matched.prepare_dependencies)) && leadingTarget?.type === "fly"
+    ? deployDependencyInstalls(config, matched.order, leadingTarget.dir) : [];
+  const productionBuild = productionWeb && installs.length > 0
+    ? { installs, migrationDir: productionWeb.migration.dir }
+    : undefined;
+  const parallelWeb = productionWeb && !productionBuild ? undefined : webChain?.web;
+  if (parallelWeb) parts.push(...startVercelBuild(parallelWeb, branch, productionBuild));
+  const prepareDependencies = !parallelWeb && installs.length > 0;
+  if (prepareDependencies) {
+    parts.push(
+      'echo "▶ Prepare deployment dependencies"',
+      `( ${installs.join(" && ")} ) &`,
+      "deploy_install_pid=$!",
+      `trap 'wait "$deploy_install_pid" || true' EXIT`,
+    );
+  }
   const sentryTarget = config.targets["web-staging"];
   if (split && (
     matched.order.at(-1) !== "web-staging" ||
@@ -412,18 +549,34 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
     throw new Error("Nisatsu Sentry CI requires a final web-staging CLI target at repo root");
   }
   let afterSentryBuild: string | undefined;
-  for (const name of matched.order) {
+  for (const [index, name] of matched.order.entries()) {
     const target = config.targets[name];
     if (!target) continue;
-    if (target.type === "prisma-migrate") needs_db = true;
+    if (target.type === "prisma-migrate" && target.render_sql) needs_db = true;
     if (!environment && "environment" in target && target.environment) {
       environment = target.environment;
     }
-    if (split && name === "web-staging" && target.type === "vercel") {
-      parts.push(vercelScript(target, "before-build"));
+    if (parallelWeb && target === parallelWeb) {
+      const publish = ['(', 'cd "$pba_web_temp/checkout"', vercelScript(parallelWeb, "after-build"), ')'];
+      if (productionBuild) {
+        parts.push(`if [ -f "$pba_web_temp/build-ready" ] && grep -Fqx 'No pending migrations to apply.' ${MIGRATION_OUTPUT}; then`, ...publish,
+          "else", vercelScript(parallelWeb, "full", false), "fi");
+      } else {
+        parts.push(...publish);
+      }
+    } else if (productionBuild && target.type === "prisma-migrate") {
+      parts.push(migrateScript(target, false, true));
+    } else if (split && name === "web-staging" && target.type === "vercel") {
+      parts.push(vercelScript(target, "before-build", !prepareDependencies));
       afterSentryBuild = [SH, vercelScript(target, "after-build")].join("\n");
     } else {
-      parts.push(targetScript(target));
+      parts.push(targetScript(target, !prepareDependencies));
+    }
+    // The leading Fly script includes its health check. Joining here gates every later target.
+    if (parallelWeb && index === 0) {
+      parts.push('wait "$pba_web_build_pid"', "pba_web_build_pid=");
+    } else if (prepareDependencies && index === 0) {
+      parts.push('wait "$deploy_install_pid"', "trap - EXIT", 'echo "▶ Deployment dependencies ready"');
     }
   }
   if (split && environment !== "staging") {
@@ -457,15 +610,40 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
     throw new Error("A merge group requires a target branch.");
   }
   const gateEvent = opts.event === "merge_group" ? "pull_request" : opts.event;
-  const components = Object.entries(config.components).map(([id, comp]) =>
-    componentEntry(id, comp, config),
-  );
+  const laptopComponents = new Set(opts.managedLaptopAttempt ? config.ci.laptop_pool?.components : []);
+  const prReuse = config.ci.reuse_pull_request;
+  const matchingTarget = prReuse !== undefined && prReuse.base === baseRef;
+  const verifiedPR = matchingTarget && opts.event === "merge_group" &&
+    /^(?!0{40}$)[a-f0-9]{40}$/.test(opts.checkoutTree ?? "") &&
+    opts.checkoutTree === opts.verifiedPullRequestTree ? prReuse : undefined;
+  const components = Object.entries(config.components)
+    .filter(([id]) => !verifiedPR?.components.includes(id))
+    .map(([id, comp]) => componentEntry(id, comp, config, laptopComponents.has(id)));
   const gates = Object.entries(config.gates)
-    .filter(([, gate]) => gateApplies(gate, gateEvent, baseRef))
+    .filter(([id, gate]) => !verifiedPR?.gates.includes(id) && gateApplies(gate, gateEvent, baseRef))
     .map(([id, gate]) => gateEntry(id, gate, config));
   const smoke = Object.entries(config.smoke)
     .filter(([id]) => !opts.suite || id === opts.suite)
     .map(([id, suite]) => smokeEntry(id, suite, config));
   const deploy = buildDeployPlan(config, ref, opts);
-  return { components, gates, smoke, deploy };
+  const plan: Plan = { components, gates, smoke, deploy };
+  if (matchingTarget && opts.event === "pull_request") plan.canAttestPullRequest = true;
+  const fromQueue = opts.event === "push" && ref === "refs/heads/staging" &&
+    /^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "");
+  const promotion = (opts.event === "push" && ref === "refs/heads/main") ||
+    (opts.event === "pull_request" && baseRef === "main" && opts.headRef === "staging" &&
+      /^refs\/pull\/[1-9][0-9]*\/merge$/.test(ref));
+  const fromStaging = promotion && /^[1-9][0-9]*$/.test(opts.verifiedStagingRun ?? "");
+  const reuse = fromQueue ? config.ci.reuse_merge_group : fromStaging ? config.ci.reuse_staging : undefined;
+  if (!reuse) return plan;
+  const covered = (id: string) => fromQueue
+    ? gateApplies(config.gates[id]!, "pull_request", "staging")
+    : gateApplies(config.gates[id]!, "push");
+  return {
+    ...plan,
+    components: components.filter(({ id }) => !reuse.components.includes(id)),
+    gates: gates.filter(({ id, environment }) =>
+      environment !== "" || !reuse.gates.includes(id) || !covered(id),
+    ),
+  };
 }

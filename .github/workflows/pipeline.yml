@@ -17,10 +17,42 @@ on:
         description: Path to the declarative config in the caller repo.
         type: string
         default: pba.yml
+      verified_staging_evidence:
+        description: Read-only evidence from the verify-staging-promotion action.
+        type: string
+        default: ''
       nisatsu_staging_sentry:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
         default: false
+      shared_checkout_gates:
+        description: JSON list of read-only command gate IDs that share one checkout.
+        type: string
+        default: '[]'
+      verified_merge_group_run:
+        description: Successful exact-revision staging run from the verify-merge-group action.
+        type: string
+        default: ''
+      runner_mode:
+        description: CI-only PBA runner selection used by the managed fallback workflow.
+        type: string
+        default: as-configured
+      dispatched_context:
+        description: Original revision and event when this workflow runs a laptop attempt.
+        type: string
+        default: ''
+      use_workflow_pin:
+        description: Run the interpreter from this reusable workflow’s own commit.
+        type: boolean
+        default: false
+      verified_pr_tree:
+        description: Checkout tree verified by the signed PR evidence workflow.
+        type: string
+        default: ''
+    outputs:
+      can_attest_pr:
+        description: The PR targets a branch with checks eligible for reuse.
+        value: ${{ jobs.plan.outputs.can_attest_pr }}
     secrets:
       PBA_READ_TOKEN:
         description: Optional token for a private PipelineByAlex repository.
@@ -46,11 +78,15 @@ permissions:
 jobs:
   # ── plan: run the interpreter once, emit matrices + deploy script ─────────
   plan:
+    # The hosted image has a warm Node toolcache. Installing Node on Slim
+    # can use the entire laptop pickup window before either check is queued.
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
+      can_attest_pr: ${{ steps.p.outputs.can_attest_pr }}
       components: ${{ steps.p.outputs.components }}
       gates: ${{ steps.p.outputs.gates }}
+      staging_config_hash: ${{ steps.p.outputs.staging_config_hash }}
       deploy_enabled: ${{ steps.p.outputs.deploy_enabled }}
       deploy_environment: ${{ steps.p.outputs.deploy_environment }}
       deploy_script: ${{ steps.p.outputs.deploy_script }}
@@ -59,20 +95,52 @@ jobs:
       deploy_pnpm: ${{ steps.p.outputs.deploy_pnpm }}
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920 # v2
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
 
       - name: Checkout app repo (has pba.yml)
+        id: app_checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
+          ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
           persist-credentials: false
+          path: ${{ inputs.config == 'pba.yml' && '.pba-app' || '' }}
+          sparse-checkout: ${{ inputs.config == 'pba.yml' && '/pba.yml' || '' }}
+          sparse-checkout-cone-mode: false
+
+      - name: Check whether the configuration needs a full checkout
+        id: config_path
+        if: inputs.config == 'pba.yml'
+        env:
+          PBA_CONFIG: ${{ inputs.config }}
+        shell: bash
+        working-directory: .pba-app
+        run: |
+          # Actions compares input strings without matching their case.
+          if [ "$PBA_CONFIG" != pba.yml ] || [ -L pba.yml ]; then
+            echo 'needs_full_checkout=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the complete configuration source
+        if: steps.config_path.outputs.needs_full_checkout == 'true'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ steps.app_checkout.outputs.commit }}
+          persist-credentials: false
+
+      - name: Validate the reusable workflow commit
+        if: inputs.use_workflow_pin
+        shell: bash
+        env:
+          PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: '[[ "$PBA_WORKFLOW_SHA" =~ ^[a-f0-9]{40}$ ]]'
 
       - name: Checkout pba interpreter
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           repository: AGY-LLC/pipelinebyalex
-          ref: ${{ inputs.pba_ref }}
+          ref: ${{ inputs.use_workflow_pin && job.workflow_sha || inputs.pba_ref }}
           path: .pba-tool
           persist-credentials: false
           # Public central repo / same-repo self-test: github.token works.
@@ -101,18 +169,31 @@ jobs:
 
       - name: Plan
         id: p
+        working-directory: ${{ inputs.config == 'pba.yml' && steps.config_path.outputs.needs_full_checkout != 'true' && '.pba-app' || '.' }}
         env:
           PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
+          PBA_SHARED_CHECKOUT_GATES: ${{ inputs.shared_checkout_gates }}
+          PBA_RUNNER_MODE: ${{ inputs.runner_mode }}
+          PBA_DISPATCHED_CONTEXT: ${{ inputs.dispatched_context }}
+          PBA_REF: ${{ inputs.use_workflow_pin && job.workflow_sha || inputs.pba_ref }}
+          PBA_CONFIG: ${{ inputs.config }}
+          PBA_VERIFIED_STAGING_EVIDENCE: ${{ inputs.verified_staging_evidence }}
           BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          PBA_VERIFIED_MERGE_GROUP_RUN: ${{ inputs.verified_merge_group_run }}
+          PBA_VERIFIED_PR_TREE: ${{ inputs.use_workflow_pin && inputs.verified_pr_tree || '' }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == merge_group && ! "$MERGE_GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "A merge group requires a valid base SHA." >&2
             exit 1
           fi
-          node .pba-tool/bin/pba.mjs plan \
-            --config "${{ inputs.config }}" \
+          if [[ -n "$PBA_VERIFIED_PR_TREE" ]]; then
+            PBA_CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
+            export PBA_CHECKOUT_TREE
+          fi
+          node "$GITHUB_WORKSPACE/.pba-tool/bin/pba.mjs" plan \
+            --config "$PBA_CONFIG" \
             --ref "$GITHUB_REF" \
             --event "$GITHUB_EVENT_NAME" \
             --base-ref "$BASE_REF"
@@ -144,31 +225,40 @@ jobs:
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/app_test
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920 # v2
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
+          fetch-depth: ${{ matrix.component.fetch_depth }}
+          ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
           persist-credentials: false
+      - name: Use runner-local pnpm store
+        if: ${{ matrix.component.setup == 'node' && matrix.component.local_pnpm_store }}
+        run: &use_local_pnpm_store |
+          pba_store="$RUNNER_TOOL_CACHE/pba-pnpm-store"
+          printf '%s=%s\n' npm_config_store_dir "$pba_store" pnpm_config_store_dir "$pba_store" >> "$GITHUB_ENV"
       - name: Setup pnpm
         if: ${{ matrix.component.setup == 'node' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
         with:
           # From the config's defaults.pnpm; "" → action-setup reads packageManager.
           version: ${{ matrix.component.pnpm }}
+          dest: ${{ matrix.component.local_pnpm_store && format('{0}/setup-pnpm', runner.temp) || '~/setup-pnpm' }}
       - name: Setup Node
         if: ${{ matrix.component.setup == 'node' }}
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: ${{ matrix.component.node }}
-          cache: ${{ matrix.component.cache_path != '' && 'pnpm' || '' }}
+          cache: ${{ !matrix.component.local_pnpm_store && matrix.component.cache_path != '' && 'pnpm' || '' }}
+          package-manager-cache: ${{ !matrix.component.local_pnpm_store }}
           cache-dependency-path: ${{ matrix.component.cache_path }}
       - name: Setup Python
         if: ${{ matrix.component.setup == 'python' }}
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.component.python }}
-      - name: Run ${{ matrix.component.id }}
+      - name: ${{ inputs.runner_mode == 'pool-only' && 'Run PBA check' || format('Run {0}', matrix.component.id) }}
         # Decode to a FILE, then run the file. Piping the script into `bash`
         # makes the script bash's stdin, which any daemon the script starts
         # (adb, ssh, docker) inherits and can consume — bash then hits EOF
@@ -177,6 +267,10 @@ jobs:
         # suite that stopped at `adb start-server` and still passed.
         env:
           PBA_SCRIPT_B64: ${{ matrix.component.script_b64 }}
+          # Shared gates receive the same event context as standalone gates.
+          PBA_GATE_SHADOW_DATABASE_URL: &gate_shadow_database_url postgresql://postgres:postgres@localhost:5432/shadow
+          PBA_GATE_BASE_REF: &gate_base_ref ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).base_ref || github.base_ref || github.event.merge_group.base_ref }}
+          PBA_GATE_MERGE_GROUP_BASE_SHA: &gate_merge_group_base_sha ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).base_sha || github.event.merge_group.base_sha }}
         run: |
           printf '%s' "$PBA_SCRIPT_B64" | base64 -d > "$RUNNER_TEMP/pba-component.sh"
           bash "$RUNNER_TEMP/pba-component.sh"
@@ -208,43 +302,49 @@ jobs:
           --health-cmd="pg_isready -U postgres" --health-interval=10s
           --health-timeout=5s --health-retries=5
     env:
-      SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shadow
+      SHADOW_DATABASE_URL: *gate_shadow_database_url
       # DATABASE_URL / DIRECT_URL resolve from the bound Environment when a gate
       # sets `environment` (else empty). The base ref and queue base SHA
       # let history-aware checks compare the candidate with its target.
-      DATABASE_URL: ${{ secrets.DATABASE_URL }}
-      DIRECT_URL: ${{ secrets.DIRECT_URL }}
-      BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
-      MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+      DATABASE_URL: ${{ inputs.runner_mode != 'pool-only' && secrets.DATABASE_URL || '' }}
+      DIRECT_URL: ${{ inputs.runner_mode != 'pool-only' && secrets.DIRECT_URL || '' }}
+      BASE_REF: *gate_base_ref
+      MERGE_GROUP_BASE_SHA: *gate_merge_group_base_sha
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920 # v2
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           # 0 = full history (merge-base / append-only diffs); 1 = shallow.
           fetch-depth: ${{ matrix.gate.fetch_depth }}
+          ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
           persist-credentials: false
+      - name: Use runner-local pnpm store
+        if: ${{ matrix.gate.setup == 'node' && matrix.gate.local_pnpm_store }}
+        run: *use_local_pnpm_store
       - name: Setup pnpm
         if: ${{ matrix.gate.setup == 'node' }}
         uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6
         with:
           # From the config's defaults.pnpm; "" → action-setup reads packageManager.
           version: ${{ matrix.gate.pnpm }}
+          dest: ${{ matrix.gate.local_pnpm_store && format('{0}/setup-pnpm', runner.temp) || '~/setup-pnpm' }}
       - name: Setup Node
         if: ${{ matrix.gate.setup == 'node' }}
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: ${{ matrix.gate.node }}
-          cache: ${{ matrix.gate.cache_path != '' && 'pnpm' || '' }}
+          cache: ${{ !matrix.gate.local_pnpm_store && matrix.gate.cache_path != '' && 'pnpm' || '' }}
+          package-manager-cache: ${{ !matrix.gate.local_pnpm_store && matrix.gate.cache_path != '' }}
           cache-dependency-path: ${{ matrix.gate.cache_path }}
       - name: Setup Python
         if: ${{ matrix.gate.setup == 'python' }}
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ matrix.gate.python }}
-      - name: Run ${{ matrix.gate.id }}
+      - name: ${{ inputs.runner_mode == 'pool-only' && 'Run PBA check' || format('Run {0}', matrix.gate.id) }}
         # Decode to a file first — see the component job's note above.
         env:
           PBA_SCRIPT_B64: ${{ matrix.gate.script_b64 }}
@@ -255,13 +355,15 @@ jobs:
 
   # ── verify: stable aggregate check for branch protection ─────────────────
   verify:
+    name: ${{ inputs.dispatched_context != '' && format('verify {0}', fromJSON(inputs.dispatched_context).sha) || 'verify' }}
     needs: [plan, test, gates]
     if: ${{ always() }}
-    runs-on: ubuntu-26.04
+    runs-on: ${{ inputs.runner_mode == 'as-configured' && 'ubuntu-26.04' || 'ubuntu-slim' }}
     timeout-minutes: 5
     steps:
       - name: Harden runner
-        uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920 # v2
+        if: inputs.runner_mode == 'as-configured'
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
       - name: Enforce required outcomes
@@ -288,6 +390,14 @@ jobs:
           }
           require_result test "$TEST_RESULT" "$COMPONENTS_PLANNED"
           require_result gates "$GATES_RESULT" "$GATES_PLANNED"
+      - name: Record verified staging configuration
+        if: ${{ needs.plan.outputs.staging_config_hash != '' }}
+        env:
+          CONFIG_HASH: ${{ needs.plan.outputs.staging_config_hash }}
+        shell: bash
+        run: |
+          [[ "$CONFIG_HASH" =~ ^[0-9a-f]{64}$ ]]
+          printf '::notice title=PBA staging CI configuration::%s\n' "$CONFIG_HASH"
 
   # ── deploy: ordered chain for the ref, gated on aggregate verify ─────────
   deploy:
@@ -309,7 +419,7 @@ jobs:
     # to print the pending SQL before applying. Unused by other targets.
     services:
       postgres:
-        # Start the shadow DB only when the selected deploy chain migrates.
+        # Only SQL previews replay migrations into the shadow database.
         image: ${{ needs.plan.outputs.deploy_needs_db == 'true' && 'postgres:16' || '' }}
         env:
           POSTGRES_USER: postgres
@@ -329,7 +439,7 @@ jobs:
       # DATABASE_URL / DIRECT_URL come from the bound Environment's secrets.
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       DIRECT_URL: ${{ secrets.DIRECT_URL }}
-      SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/shadow
+      SHADOW_DATABASE_URL: ${{ needs.plan.outputs.deploy_needs_db == 'true' && 'postgresql://postgres:postgres@localhost:5432/shadow' || '' }}
     steps:
       - name: Harden runner
         uses: step-security/harden-runner@bf7454d06d71f1098171f2acdf0cd4708d7b5920 # v2

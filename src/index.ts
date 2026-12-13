@@ -1,8 +1,11 @@
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { hasErrors, type ValidationIssue } from "./schema.js";
 import { generateFiles, loadConfig } from "./generate.js";
-import { buildPlan } from "./plan.js";
+import { buildPlan, combineLaptopTestShards } from "./plan.js";
+import { shareComponentCheckout, shareGateCheckout } from "./shared-checkout.js";
+import { ciContext, selectRunnerJobs } from "./runner-mode.js";
 
 // ---------------------------------------------------------------------------
 // pba CLI
@@ -120,18 +123,36 @@ function encodeScripts<T extends { script: string }>(entries: T[]): Array<Omit<T
 
 function cmdPlan(args: Args): void {
   const config = load(args.config);
-  const plan = buildPlan(config, args.ref, {
-    event: args.event || undefined,
-    baseRef: args.baseRef || undefined,
+  const mode = process.env.PBA_RUNNER_MODE || "as-configured";
+  const context = ciContext(mode, process.env);
+  const configHash = config.ci.reuse_staging
+    ? createHash("sha256").update(readFileSync(args.config)).digest("hex")
+    : "";
+  const evidence = /^([1-9][0-9]*):([0-9a-f]{64})$/.exec(process.env.PBA_VERIFIED_STAGING_EVIDENCE ?? "");
+  const plan = buildPlan(config, context?.ref ?? args.ref, {
+    event: context?.event ?? (args.event || undefined),
+    baseRef: context?.base_ref ?? (args.baseRef || undefined),
+    headRef: process.env.GITHUB_HEAD_REF,
+    verifiedStagingRun: mode === "as-configured" && evidence?.[2] === configHash ? evidence[1] : undefined,
     suite: args.suite || undefined,
     repository: process.env.GITHUB_REPOSITORY,
     nisatsuStagingSentry: process.env.PBA_NISATSU_STAGING_SENTRY === "true",
+    verifiedMergeGroupRun: mode === "as-configured" ? process.env.PBA_VERIFIED_MERGE_GROUP_RUN : undefined,
+    managedLaptopAttempt: mode === "pool-only",
+    checkoutTree: mode === "as-configured" ? process.env.PBA_CHECKOUT_TREE : undefined,
+    verifiedPullRequestTree: mode === "as-configured" ? process.env.PBA_VERIFIED_PR_TREE : undefined,
   });
+  const jobs = selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool);
+  if (mode === "pool-only") jobs.components = combineLaptopTestShards(config, jobs.components);
+  const selection = shareComponentCheckout(config, jobs, mode);
+  const gates = shareGateCheckout(config, selection.gates, process.env.PBA_SHARED_CHECKOUT_GATES, mode);
   writeOutputs({
-    components: JSON.stringify(encodeScripts(plan.components)),
-    gates: JSON.stringify(encodeScripts(plan.gates)),
+    can_attest_pr: String(plan.canAttestPullRequest === true),
+    components: JSON.stringify(encodeScripts(selection.components)),
+    gates: JSON.stringify(encodeScripts(gates)),
+    staging_config_hash: mode === "as-configured" && args.event === "push" && args.ref === "refs/heads/staging" ? configHash : "",
     smoke: JSON.stringify(encodeScripts(plan.smoke)),
-    deploy_enabled: String(plan.deploy.enabled),
+    deploy_enabled: String(mode === "as-configured" && plan.deploy.enabled),
     deploy_environment: plan.deploy.environment,
     deploy_script: plan.deploy.script,
     deploy_after_sentry_build: plan.deploy.afterSentryBuild ?? "",
