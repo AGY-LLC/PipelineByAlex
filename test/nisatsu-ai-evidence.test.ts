@@ -129,6 +129,8 @@ test("the PR pipeline starts independently and its verifier requires exact evide
   const workflow = parse(readFileSync(".github/workflows/pipeline-pr-ci-reuse.yml", "utf8"));
   assert.equal(workflow.jobs.pipeline.needs, "prepare");
   assert.deepEqual(workflow.jobs.verify.needs, ["pipeline", "ai-evidence", "ai-docker"]);
+  assert.equal(workflow.jobs["ai-evidence"]["continue-on-error"], true);
+  assert.match(workflow.jobs["ai-evidence"].steps[1].run, /^timeout 15s /);
   assert.equal(workflow.jobs["ai-docker"].needs, "ai-evidence");
   const verify = workflow.jobs.verify.steps[0].run;
   function status(evidence: string, build: string, pipeline = "success", enabled = "true") {

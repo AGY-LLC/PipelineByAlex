@@ -42,6 +42,7 @@ jobs:
     if: inputs.verify_nisatsu_ai_in_parallel
     runs-on: ubuntu-slim
     timeout-minutes: 1
+    continue-on-error: true
     permissions:
       contents: read
       attestations: read
@@ -58,7 +59,7 @@ jobs:
         id: ai
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node .github/scripts/nisatsu-ai-evidence.mjs
+        run: timeout 15s node .github/scripts/nisatsu-ai-evidence.mjs
 
   ai-docker:
     needs: ai-evidence
