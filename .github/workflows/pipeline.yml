@@ -100,9 +100,31 @@ jobs:
           egress-policy: audit
 
       - name: Checkout app repo (has pba.yml)
+        id: app_checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
         with:
           ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
+          persist-credentials: false
+          sparse-checkout: ${{ inputs.config == 'pba.yml' && '/pba.yml' || '' }}
+          sparse-checkout-cone-mode: false
+
+      - name: Check whether the configuration needs a full checkout
+        id: config_path
+        if: inputs.config == 'pba.yml'
+        env:
+          PBA_CONFIG: ${{ inputs.config }}
+        shell: bash
+        run: |
+          # Actions compares input strings without matching their case.
+          if [ "$PBA_CONFIG" != pba.yml ] || [ -L pba.yml ]; then
+            echo 'needs_full_checkout=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout the complete configuration source
+        if: steps.config_path.outputs.needs_full_checkout == 'true'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          ref: ${{ steps.app_checkout.outputs.commit }}
           persist-credentials: false
 
       - name: Validate the reusable workflow commit
