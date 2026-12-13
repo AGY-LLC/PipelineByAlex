@@ -48,6 +48,26 @@ test("a mobile trigger with an invalid dispatch value is rejected", () => {
   assert.ok(issues.some((issue) => issue.path === "mobile.trigger.dispatch" && issue.severity === "error"));
 });
 
+test("generated node-python gates set up both runtimes with one checkout", () => {
+  const { config } = cfg({
+    gates: {
+      audit: {
+        type: "command",
+        setup: "node-python",
+        install: false,
+        full_history: true,
+        run: "node scripts/audit.mjs && python scripts/audit.py",
+      },
+    },
+  });
+  const { steps } = buildCiWorkflow(config!).jobs.audit as Job;
+  assert.deepEqual(steps.map((step) => step.name), [undefined, "Setup pnpm", "Setup Node", "Setup Python", "audit"]);
+  assert.deepEqual(steps[0]!.with, { "persist-credentials": false, "fetch-depth": 0 });
+  assert.deepEqual(steps[2]!.with, { "node-version": 22 });
+  assert.deepEqual(steps[3]!.with, { "python-version": "3.11" });
+  assert.equal(steps[4]!.run, "node scripts/audit.mjs && python scripts/audit.py");
+});
+
 test("deploy order becomes a needs chain", () => {
   const { config } = cfg();
   const wf = buildCiWorkflow(config!);

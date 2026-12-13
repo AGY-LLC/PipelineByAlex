@@ -128,6 +128,23 @@ The app repo must contain whatever the scripts call — `pnpm test`,
 `pnpm run typecheck`, a `Dockerfile` for docker components, `prisma` scripts for
 migrate targets, etc.
 
+### Command gates that need Node and Python
+
+Set `setup: node-python` to use the configured Node, pnpm, and Python versions
+in one checkout. Use `install: false` when the Node check needs no dependency
+install. Python installs are part of the gate's explicit commands.
+
+```yaml
+gates:
+  audit:
+    type: command
+    setup: node-python
+    install: false
+    run: |
+      node scripts/audit.mjs
+      python scripts/audit.py
+```
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*
