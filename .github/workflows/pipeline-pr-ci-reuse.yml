@@ -7,7 +7,11 @@ permissions: {}
 
 jobs:
   prepare:
-    if: github.event_name == 'merge_group'
+    if: >-
+      github.event_name == 'merge_group' ||
+      (github.event_name == 'pull_request' && github.repository == 'AGY-LLC/nisatsu' &&
+        github.base_ref == 'staging' && github.event.pull_request.user.login != 'dependabot[bot]' &&
+        github.event.pull_request.head.repo.id == github.event.repository.id)
     runs-on: ubuntu-slim
     timeout-minutes: 2
     permissions:
@@ -15,6 +19,7 @@ jobs:
       attestations: read
     outputs:
       verified_tree: ${{ steps.evidence.outputs.verified_tree }}
+      verified_ai_head: ${{ steps.ai.outcome == 'success' && steps.ai.outputs.verified_head || '' }}
     steps:
       - name: Check out the pinned evidence tool
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -25,13 +30,20 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
       - name: Resolve the PR receipt from the exact event head
-        if: steps.receipt_tool.outcome == 'success'
+        if: github.event_name == 'merge_group' && steps.receipt_tool.outcome == 'success'
         id: evidence
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           PBA_WORKFLOW_SHA: ${{ job.workflow_sha }}
         run: node .github/scripts/pr-ci-evidence.mjs
+      - name: Look up a protected staging AI receipt
+        if: github.event_name == 'pull_request' && steps.receipt_tool.outcome == 'success'
+        id: ai
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/nisatsu-ai-evidence.mjs
 
   pipeline:
     needs: prepare
@@ -44,6 +56,7 @@ jobs:
     with:
       use_workflow_pin: true
       verified_pr_tree: ${{ needs.prepare.outputs.verified_tree }}
+      verified_nisatsu_ai_head: ${{ needs.prepare.outputs.verified_ai_head }}
 
   verify:
     needs: pipeline

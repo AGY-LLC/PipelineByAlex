@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 
 export const predicateType = "https://github.com/AGY-LLC/PipelineByAlex/ci/pr-tree/v1";
 const signerIdentity = String.raw`^https://github\.com/(?i:AGY-LLC/PipelineByAlex)/\.github/workflows/(pipeline-pr-ci-reuse|pipeline-pr-ci-with-runner-fallback)\.yml@`;
-const isSha = (value) => typeof value === "string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(value);
+export const isSha = (value) => typeof value === "string" && /^(?!0{40}$)[a-f0-9]{40}$/.test(value);
 const maximumAge = 24 * 60 * 60 * 1000;
 
 export function receiptScope(env, event) {
@@ -62,7 +62,7 @@ export function hasFreshEvidence(results, now) {
   });
 }
 
-function github(args) {
+export function github(args) {
   return execFileSync("gh", args, {
     encoding: "utf8",
     timeout: 15000,

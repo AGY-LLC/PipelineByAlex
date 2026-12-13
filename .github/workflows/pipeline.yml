@@ -49,6 +49,10 @@ on:
         description: Checkout tree verified by the signed PR evidence workflow.
         type: string
         default: ''
+      verified_nisatsu_ai_head:
+        description: Checkout commit whose AI inputs were verified by the Nisatsu staging receipt.
+        type: string
+        default: ''
     outputs:
       can_attest_pr:
         description: The PR targets a branch with checks eligible for reuse.
@@ -182,6 +186,8 @@ jobs:
           MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PBA_VERIFIED_MERGE_GROUP_RUN: ${{ inputs.verified_merge_group_run }}
           PBA_VERIFIED_PR_TREE: ${{ inputs.use_workflow_pin && inputs.verified_pr_tree || '' }}
+          PBA_VERIFIED_NISATSU_AI_HEAD: ${{ inputs.use_workflow_pin && inputs.verified_nisatsu_ai_head || '' }}
+          PBA_CHECKOUT_SHA: ${{ steps.app_checkout.outputs.commit }}
         shell: bash
         run: |
           if [[ "$GITHUB_EVENT_NAME" == merge_group && ! "$MERGE_GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
