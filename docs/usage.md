@@ -346,6 +346,11 @@ new pin records the evidence for later promotions.
 
 ### Per-app secret checklist
 
+A Fly target can set `dns_checks: false` to omit the CLI’s separate DNS
+diagnostic. This option requires a health path, which defaults to
+`/healthz`. After Fly finishes deploying, PBA probes that path over HTTPS
+at the app’s Fly hostname. [Fly deploy options](https://docs.fly.io/flyctl/cmd/fly_deploy)
+
 Before the first deploy run, make sure this repo can see the secrets *its*
 `pba.yml` needs (see §4 for where each lives):
 

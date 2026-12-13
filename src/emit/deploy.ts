@@ -101,6 +101,7 @@ function base(name: string, ctx: Ctx, env?: string): Job {
 // ---- Fly (docker remote-only) ---------------------------------------------
 
 function flyJob(t: Extract<Target, { type: "fly" }>, ctx: Ctx): Job {
+  const dnsFlag = t.dns_checks === false ? " --dns-checks=false" : "";
   const job = base(`Deploy ${t.app} to Fly`, ctx, t.environment);
   job.env = { FLY_API_TOKEN: "${{ secrets.FLY_API_TOKEN }}", FLY_APP: t.app };
   job.concurrency = { group: `deploy-fly-${t.app}`, "cancel-in-progress": false };
@@ -118,7 +119,7 @@ function flyJob(t: Extract<Target, { type: "fly" }>, ctx: Ctx): Job {
         '  -v "${PWD}:/workspace" \\',
         `  -w /workspace/${t.dir} \\`,
         "  ghcr.io/superfly/flyctl:latest \\",
-        `  deploy --remote-only --config ${t.config} --app "$FLY_APP"`,
+        `  deploy --remote-only${dnsFlag} --config ${t.config} --app "$FLY_APP"`,
       ].join("\n"),
     ),
   ];
