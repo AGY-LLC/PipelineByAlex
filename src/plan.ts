@@ -189,6 +189,32 @@ function componentEntry(id: string, comp: Component, config: Config, managedLapt
   };
 }
 
+/** Use a single Node test invocation for each configured group on the managed laptop. */
+export function combineLaptopTestShards(config: Config, entries: MatrixEntry[]): MatrixEntry[] {
+  const groups = config.ci.laptop_pool?.combine_test_shards;
+  if (!groups) return entries;
+
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const runnerLabels = ({ runner }: MatrixEntry) =>
+    JSON.stringify((Array.isArray(runner) ? [...runner] : [runner]).sort());
+
+  for (const [id, { shards, selector, full_value }] of Object.entries(groups)) {
+    const primary = byId.get(id);
+    if (!primary || shards.some((shard) => !byId.has(shard))) continue;
+    const primaryLabels = runnerLabels(primary);
+    if (shards.some((shard) => runnerLabels(byId.get(shard)!) !== primaryLabels)) {
+      throw new Error(`Combined test shards for "${id}" must use the same laptop runner labels`);
+    }
+
+    const component = config.components[id]!;
+    const env = { ...component.env, test: { ...component.env?.test, [selector]: full_value } };
+    byId.set(id, { ...primary, script: nodeComponentScript({ ...component, env }) });
+    for (const shard of shards) byId.delete(shard);
+  }
+
+  return [...byId.values()];
+}
+
 // ---- gate scripts ---------------------------------------------------------
 
 function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {

@@ -281,6 +281,31 @@ ci:
       app: [app-unit]
 ```
 
+Use `combine_test_shards` when a Node component's test command supports both
+numbered shards and a full suite. The laptop keeps the primary component's
+steps and installs once before testing the full suite. Ordinary CI and hosted
+fallback keep the original numbered shards and their configured runners.
+
+```yaml
+ci:
+  laptop_pool:
+    components: [app, app-jest-2]
+    runner_labels:
+      app: laptop-slot-2
+      app-jest-2: laptop-slot-2
+    combine_test_shards:
+      app:
+        shards: [app-jest-2]
+        selector: APP_JEST_SHARD
+        full_value: full
+```
+
+Configure the primary and additional components in the same directory.
+Their `env.test.APP_JEST_SHARD` values must cover `1/2` and `2/2`, and
+the rest of the test environment must match. Give each additional shard
+`steps: [install, test]`. The repository's test command must run the
+entire suite when the selector is `full`.
+
 The workflow starts ordinary hosted checks while waiting for the laptop.
 It cancels unavailable attempts and runs the selected checks on GitHub.
 A failed check command on the laptop fails CI. The wrapper performs

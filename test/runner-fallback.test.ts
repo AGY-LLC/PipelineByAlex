@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse } from "yaml";
 import { ciContext, selectRunnerJobs } from "../src/runner-mode.js";
-import { buildPlan, type MatrixEntry, type Plan } from "../src/plan.js";
+import { buildPlan, combineLaptopTestShards, type MatrixEntry, type Plan } from "../src/plan.js";
 import { parseConfig } from "../src/schema.js";
 
 const sha = "a".repeat(40);
@@ -323,6 +323,101 @@ test("managed laptop lists preserve configured hosted runners and deployment CI"
     assert.throws(() => selectRunnerJobs(
       { ...full, gates: [invalid] }, "pool-only", config.defaults.runner, config.ci.laptop_pool,
     ), /environment|GitHub-hosted Ubuntu/);
+  }
+});
+
+const shardConfig = {
+  version: 1,
+  defaults: { runner: "ubuntu-26.04" },
+  components: {
+    app: {
+      dir: "app", language: "node", runner: "ubuntu-24.04-arm",
+      env: { test: { APP_JEST_SHARD: "1/2", TZ: "UTC" } },
+    },
+    "app-jest-2": {
+      dir: "app", language: "node", steps: ["install", "test"],
+      env: { test: { TZ: "UTC", APP_JEST_SHARD: "2/2" } },
+    },
+    server: { dir: "server", language: "node" },
+  },
+  ci: {
+    laptop_pool: {
+      components: ["app", "app-jest-2"],
+      runner_labels: { app: "app-slot", "app-jest-2": "app-slot" },
+      combine_test_shards: { app: { shards: ["app-jest-2"], selector: "APP_JEST_SHARD", full_value: "full" } },
+    },
+  },
+};
+
+test("combines app shards into one laptop invocation and preserves both hosted shards", () => {
+  const { config, issues } = parseConfig(shardConfig);
+  assert.deepEqual(issues, []);
+  assert.ok(config);
+  const plan = buildPlan(config, "refs/heads/staging", { event: "push" });
+  const select = (mode: string) => selectRunnerJobs(plan, mode, config.defaults.runner, config.ci.laptop_pool);
+  const selected = select("pool-only");
+  const laptop = combineLaptopTestShards(config, selected.components);
+  assert.equal(laptop.length, 1);
+  assert.equal(laptop[0]?.id, "app");
+  assert.deepEqual(laptop[0]?.runner, ["self-hosted", "Linux", "X64", "pba-ci", "app-slot"]);
+  assert.equal(laptop[0]?.local_pnpm_store, true);
+  assert.equal(laptop[0]?.script, [
+    "set -euo pipefail",
+    'cd "app"',
+    "pnpm install --frozen-lockfile",
+    "pnpm run typecheck",
+    "pnpm run lint",
+    'export APP_JEST_SHARD="full"',
+    'export TZ="UTC"',
+    "pnpm test",
+  ].join("\n"));
+
+  assert.deepEqual(select("without-pool").components.map(({ id }) => id), ["server"]);
+  const fallback = select("pool-on-hosted").components;
+  assert.deepEqual(fallback.map(({ id, runner }) => [id, runner]), [
+    ["app", "ubuntu-24.04-arm"], ["app-jest-2", "ubuntu-26.04"],
+  ]);
+  assert.match(fallback[0]!.script, /APP_JEST_SHARD="1\/2"/);
+  assert.match(fallback[1]!.script, /APP_JEST_SHARD="2\/2"/);
+  assert.deepEqual(fallback.map(({ script }) => script), plan.components.slice(0, 2).map(({ script }) => script));
+  assert.deepEqual(select("as-configured"), plan);
+  assert.deepEqual(combineLaptopTestShards(config, selected.components.slice(1)), selected.components.slice(1));
+  assert.throws(() => combineLaptopTestShards(config, [
+    selected.components[0]!, { ...selected.components[1]!, runner: ["pba-ci", "other-slot"] },
+  ]), /same laptop runner labels/);
+});
+
+test("rejects combined shards that would discard coverage or change the test environment", () => {
+  const secondary = shardConfig.components["app-jest-2"];
+  for (const [change, message] of [
+    [{ dir: "other" }, /same directory/],
+    [{ steps: ["install", "build", "test"] }, /only install and test/],
+    [{ env: { test: { ...secondary.env.test, APP_JEST_SHARD: "1/2" } } }, /every shard/],
+    [{ env: { test: { ...secondary.env.test, TZ: "Asia/Tokyo" } } }, /same test environment/],
+    [{ services: { postgres: true } }, /without Docker or a database service/],
+  ] as const) {
+    const { issues } = parseConfig({
+      ...shardConfig, components: { ...shardConfig.components, "app-jest-2": { ...secondary, ...change } },
+    });
+    assert.equal(issues[0]?.severity, "error");
+    assert.equal(issues[0]?.path, "ci.laptop_pool.combine_test_shards.app");
+    assert.match(issues[0]!.message, message);
+  }
+
+  const pool = shardConfig.ci.laptop_pool;
+  for (const [shard, message] of [["app", /only once/], ["server", /same directory/]] as const) {
+    const { issues } = parseConfig({
+      ...shardConfig,
+      ci: {
+        laptop_pool: {
+          ...pool,
+          combine_test_shards: { app: { ...pool.combine_test_shards.app, shards: [shard] } },
+        },
+      },
+    });
+    assert.equal(issues[0]?.severity, "error");
+    assert.equal(issues[0]?.path, "ci.laptop_pool.combine_test_shards.app");
+    assert.match(issues[0]!.message, message);
   }
 });
 
