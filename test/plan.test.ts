@@ -396,25 +396,36 @@ test("smoke suite: self-hosted runner, env exports, suite filter", () => {
       "staging-acceptance": {
         runner: ["self-hosted", "macOS"],
         setup: "node",
+        install: true,
         environment: "staging",
         env: { MAESTRO_FLOW_DIR: ".maestro/acceptance" },
         run: "maestro test $MAESTRO_FLOW_DIR",
       },
       "api-smoke": { run: 'curl -fsSL "$STAGING_API_URL/api/health"' },
+      "node-preflight": { dir: "server", setup: "node", install: false, run: "node --version" },
     },
   });
   const all = buildPlan(config!, "refs/heads/main").smoke;
-  assert.deepEqual(all.map((s) => s.id).sort(), ["api-smoke", "staging-acceptance"]);
+  assert.deepEqual(all.map((s) => s.id).sort(), ["api-smoke", "node-preflight", "staging-acceptance"]);
 
   const acc = all.find((s) => s.id === "staging-acceptance")!;
   assert.deepEqual(acc.runner, ["self-hosted", "macOS"]);
   assert.equal(acc.environment, "staging");
+  assert.equal(acc.install, true);
+  assert.equal(acc.cache_path, "./pnpm-lock.yaml");
+  assert.match(acc.script, /pnpm install --frozen-lockfile/);
   assert.match(acc.script, /export MAESTRO_FLOW_DIR="\.maestro\/acceptance"/);
   assert.match(acc.script, /maestro test \$MAESTRO_FLOW_DIR/);
+
+  const preflight = all.find((s) => s.id === "node-preflight")!;
+  assert.equal(preflight.install, false);
+  assert.equal(preflight.cache_path, "");
+  assert.doesNotMatch(preflight.script, /pnpm install/);
 
   // --suite filter keeps only the named suite
   const one = buildPlan(config!, "refs/heads/main", { suite: "api-smoke" }).smoke;
   assert.deepEqual(one.map((s) => s.id), ["api-smoke"]);
+  assert.equal(one[0]!.install, false);
 });
 
 test("smoke matrix serializes to valid JSON", () => {

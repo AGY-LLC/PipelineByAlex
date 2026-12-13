@@ -35,6 +35,10 @@ export interface MatrixEntry {
   script: string;
 }
 
+interface SmokeMatrixEntry extends MatrixEntry {
+  install: boolean;
+}
+
 // Context about the triggering event, used to decide which gates apply.
 export interface PlanOptions {
   event?: string; // github.event_name: "push" | "pull_request" | ...
@@ -65,7 +69,7 @@ export interface DeployPlan {
 export interface Plan {
   components: MatrixEntry[];
   gates: MatrixEntry[];
-  smoke: MatrixEntry[];
+  smoke: SmokeMatrixEntry[];
   deploy: DeployPlan;
   canAttestPullRequest?: true;
 }
@@ -320,15 +324,16 @@ function gateEntry(id: string, gate: Gate, config: Config): MatrixEntry {
 
 // ---- smoke suites ---------------------------------------------------------
 
-function smokeEntry(id: string, suite: SmokeSuite, config: Config): MatrixEntry {
+function smokeEntry(id: string, suite: SmokeSuite, config: Config): SmokeMatrixEntry {
   const runner = suite.runner;
   const node = String(config.defaults.node);
   const python = config.defaults.python;
+  const install = suite.install && suite.setup !== "none";
   const lines = [SH];
-  if (suite.setup === "node" && suite.install) {
+  if (suite.setup === "node" && install) {
     lines.push(`( ${cd(suite.dir)} && pnpm install --frozen-lockfile )`);
   }
-  if (suite.setup === "python" && suite.install) {
+  if (suite.setup === "python" && install) {
     lines.push(`( ${cd(suite.dir)} && python -m pip install --upgrade pip && pip install -e '.[dev]' )`);
   }
   const inner: string[] = [];
@@ -343,7 +348,8 @@ function smokeEntry(id: string, suite: SmokeSuite, config: Config): MatrixEntry 
     node,
     python,
     runner,
-    cache_path: suite.setup === "node" ? `${suite.dir}/pnpm-lock.yaml` : "",
+    install,
+    cache_path: suite.setup === "node" && install ? `${suite.dir}/pnpm-lock.yaml` : "",
     needs_db: false,
     fetch_depth: 1,
     environment: suite.environment ?? "",
