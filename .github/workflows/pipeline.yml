@@ -105,6 +105,7 @@ jobs:
         with:
           ref: ${{ inputs.dispatched_context != '' && fromJSON(inputs.dispatched_context).sha || '' }}
           persist-credentials: false
+          path: ${{ inputs.config == 'pba.yml' && '.pba-app' || '' }}
           sparse-checkout: ${{ inputs.config == 'pba.yml' && '/pba.yml' || '' }}
           sparse-checkout-cone-mode: false
 
@@ -114,6 +115,7 @@ jobs:
         env:
           PBA_CONFIG: ${{ inputs.config }}
         shell: bash
+        working-directory: .pba-app
         run: |
           # Actions compares input strings without matching their case.
           if [ "$PBA_CONFIG" != pba.yml ] || [ -L pba.yml ]; then
@@ -167,6 +169,7 @@ jobs:
 
       - name: Plan
         id: p
+        working-directory: ${{ inputs.config == 'pba.yml' && steps.config_path.outputs.needs_full_checkout != 'true' && '.pba-app' || '.' }}
         env:
           PBA_NISATSU_STAGING_SENTRY: ${{ inputs.nisatsu_staging_sentry }}
           PBA_SHARED_CHECKOUT_GATES: ${{ inputs.shared_checkout_gates }}
@@ -189,7 +192,7 @@ jobs:
             PBA_CHECKOUT_TREE="$(git rev-parse 'HEAD^{tree}')"
             export PBA_CHECKOUT_TREE
           fi
-          node .pba-tool/bin/pba.mjs plan \
+          node "$GITHUB_WORKSPACE/.pba-tool/bin/pba.mjs" plan \
             --config "$PBA_CONFIG" \
             --ref "$GITHUB_REF" \
             --event "$GITHUB_EVENT_NAME" \
