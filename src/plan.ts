@@ -415,7 +415,7 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
   for (const name of matched.order) {
     const target = config.targets[name];
     if (!target) continue;
-    if (target.type === "prisma-migrate") needs_db = true;
+    if (target.type === "prisma-migrate" && target.render_sql) needs_db = true;
     if (!environment && "environment" in target && target.environment) {
       environment = target.environment;
     }

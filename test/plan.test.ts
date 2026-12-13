@@ -76,7 +76,7 @@ test("gates: audit + prisma-drift, drift needs db", () => {
 test("deploy plan: matching ref → ordered chain + environment", () => {
   const d = buildPlan(cfg(), "refs/heads/main").deploy;
   assert.equal(d.enabled, true);
-  assert.equal(d.needs_db, true);
+  assert.equal(d.needs_db, false);
   assert.equal(d.environment, "production");
   // order preserved: fly before migrate before vercel
   const fly = d.script.indexOf("Deploy my-app to Fly");
@@ -283,6 +283,7 @@ test("prisma-migrate render_sql prints the pending diff before applying", () => 
     deploy: { staging: { needs_ci: ["server"], order: ["migrate-staging"] } },
   });
   const d = buildPlan(config!, "refs/heads/staging", { event: "push" }).deploy;
+  assert.equal(d.needs_db, true);
   const diffIdx = d.script.indexOf("prisma migrate diff");
   const deployIdx = d.script.indexOf("db:migrate:deploy");
   assert.ok(diffIdx >= 0 && deployIdx > diffIdx, "diff must render before deploy");
@@ -307,7 +308,7 @@ function stagingSentryConfig() {
 test("Sentry opt-in splits only the Nisatsu staging deployment around Vercel build", () => {
   const plan = buildPlan(stagingSentryConfig(), "refs/heads/staging", sentryOptions).deploy;
   assert.equal(plan.environment, "staging");
-  assert.ok(plan.needs_db);
+  assert.equal(plan.needs_db, false);
   assert.match(plan.script, /Migrate database[\s\S]*vercel pull --yes --environment=staging/);
   assert.doesNotMatch(plan.script, /vercel build|vercel deploy|SENTRY/);
   assert.ok(plan.afterSentryBuild);

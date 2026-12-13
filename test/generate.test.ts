@@ -6,6 +6,7 @@ import { hasErrors, parseConfig } from "../src/schema.js";
 import { generateFiles } from "../src/generate.js";
 import { buildCiWorkflow } from "../src/emit/ci.js";
 import { buildCallerWorkflow } from "../src/emit/caller.js";
+import { postgresService } from "../src/emit/helpers.js";
 import type { CallerJob, Job } from "../src/emit/helpers.js";
 
 function cfg(extra: Record<string, unknown> = {}) {
@@ -62,6 +63,22 @@ test("every deploy job is branch-gated by an if condition", () => {
   for (const id of ["fly-prod", "migrate-prod", "web-prod"]) {
     assert.match(wf.jobs[id]!.if!, /refs\/heads\/main/);
   }
+});
+
+test("generated migration jobs start a shadow database only for SQL previews", () => {
+  const { config } = cfg();
+  assert.ok(config);
+  const migrate = config.targets["migrate-prod"];
+  assert.ok(migrate?.type === "prisma-migrate");
+  const ordinary = buildCiWorkflow(config).jobs["migrate-prod"] as Job;
+  assert.equal(ordinary.services, undefined);
+
+  migrate.render_sql = true;
+  const preview = buildCiWorkflow(config).jobs["migrate-prod"] as Job;
+  assert.deepEqual(preview.services?.shadow, postgresService("postgres:16", "shadow"));
+  const render = preview.steps.find((step) => step.name === "Render pending migration SQL");
+  assert.ok(render?.env && typeof render.env === "object" && "SHADOW_DATABASE_URL" in render.env);
+  assert.equal(render.env.SHADOW_DATABASE_URL, "postgresql://postgres:postgres@localhost:5432/shadow");
 });
 
 test("vercel cli deploy is gated (a real job in the chain)", () => {
