@@ -187,7 +187,6 @@ function migrateJob(t: Extract<Target, { type: "prisma-migrate" }>, ctx: Ctx): J
     DIRECT_URL: `\${{ secrets.${prefix}DIRECT_URL }}`,
   };
   const job = base("Migrate database", ctx, t.environment);
-  job.services = { shadow: postgresService("postgres:16", "shadow") };
   job.concurrency = { group: `migrate-${ctx.branch}`, "cancel-in-progress": false };
   job.steps = [
     checkoutStep(),
@@ -195,6 +194,7 @@ function migrateJob(t: Extract<Target, { type: "prisma-migrate" }>, ctx: Ctx): J
     runStep("Install deps", "pnpm install --frozen-lockfile", { dir: t.dir }),
   ];
   if (t.render_sql) {
+    job.services = { shadow: postgresService("postgres:16", "shadow") };
     job.steps.push(
       runStep(
         "Render pending migration SQL",

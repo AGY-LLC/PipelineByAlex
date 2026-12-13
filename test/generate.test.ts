@@ -256,3 +256,21 @@ test("central pipeline starts Postgres only for matrix or deploy plans that need
   assert.match(source, /image: \$\{\{ matrix\.gate\.needs_db && 'postgres:16' \|\| '' \}\}/);
   assert.match(source, /image: \$\{\{ needs\.plan\.outputs\.deploy_needs_db == 'true' && 'postgres:16' \|\| '' \}\}/);
 });
+
+test("generated migration jobs start a shadow database only for SQL previews", () => {
+  const { config } = cfg();
+  assert.ok(config);
+  const migrate = config.targets["migrate-prod"];
+  assert.ok(migrate?.type === "prisma-migrate");
+  const ordinary = buildCiWorkflow(config).jobs["migrate-prod"] as Job;
+  assert.equal(ordinary.services, undefined);
+
+  migrate.render_sql = true;
+  const preview = buildCiWorkflow(config).jobs["migrate-prod"] as Job;
+  const shadow = preview.services?.shadow;
+  assert.ok(shadow && typeof shadow === "object" && "image" in shadow);
+  assert.equal(shadow.image, "postgres:16");
+  const render = preview.steps.find((step) => step.name === "Render pending migration SQL");
+  assert.ok(render?.env && typeof render.env === "object" && "SHADOW_DATABASE_URL" in render.env);
+  assert.equal(render.env.SHADOW_DATABASE_URL, "postgresql://postgres:postgres@localhost:5432/shadow");
+});
