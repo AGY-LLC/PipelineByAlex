@@ -2,7 +2,7 @@ import { pbaDockerCommands } from "./pba-docker.js";
 import { usesPbaRunnerPool, type Component, type Config, type Gate, type SmokeSuite, type Target } from "./schema.js";
 
 import { isAbsolute, relative, sep } from "node:path";
-import { stagingVercelBuildTarget } from "./schema.js";
+import { vercelBuildChain } from "./schema.js";
 
 // ---------------------------------------------------------------------------
 // `pba plan` — the runtime interpreter.
@@ -74,6 +74,7 @@ const SH = "set -euo pipefail";
 const VERCEL_CLI_VERSION = "55.0.0";
 const INSTALL_VERCEL = `npm install --global vercel@${VERCEL_CLI_VERSION}`;
 const INSTALL_MIGRATION_DEPS = "pnpm install --frozen-lockfile";
+const MIGRATION_OUTPUT = '"$pba_web_temp/migration.log"';
 
 /** The pnpm version to pin in action-setup, or "" to let it read packageManager. */
 function pnpmVersion(config: Config): string {
@@ -387,7 +388,7 @@ function vercelScript(
   const inner = [cd(t.dir)];
   const lines: string[] = [];
   if (phase !== "after-build") {
-    lines.push(phase === "build" ? 'echo "▶ Build Vercel staging"' : 'echo "▶ Deploy to Vercel"');
+    lines.push(phase === "build" ? `echo "▶ Build Vercel ${target}"` : 'echo "▶ Deploy to Vercel"');
     if (installDependencies) lines.push(INSTALL_VERCEL);
     inner.push(`vercel pull --yes --environment=${target} --token=$VERCEL_TOKEN`);
   }
@@ -399,7 +400,11 @@ function vercelScript(
   return [...lines, `( ${inner.join(" && ")} )`].join("\n");
 }
 
-function startStagingVercelBuild(target: Extract<Target, { type: "vercel" }>): string[] {
+function startVercelBuild(
+  target: Extract<Target, { type: "vercel" }>,
+  branch: string,
+  production?: { installs: string[]; migrationDir: string },
+): string[] {
   return [
     'test "$(git rev-parse HEAD)" = "$GITHUB_SHA"',
     'git diff --quiet HEAD --',
@@ -408,17 +413,30 @@ function startStagingVercelBuild(target: Extract<Target, { type: "vercel" }>): s
     "pba_web_build_pid=",
     `trap 'if [ -n "$pba_web_build_pid" ]; then wait "$pba_web_build_pid" || true; fi; rm -rf -- "$pba_web_temp"' EXIT`,
     "(",
+    ...(production ? [
+      '  echo "▶ Prepare deployment dependencies"',
+      `  ${production.installs.join(" && ")}`,
+      `  if ! ( ${cd(production.migrationDir)} && timeout 15s pnpm run db:migrate:status ); then`,
+      '    echo "▶ Build Vercel after migrations"',
+      "    exit 0",
+      "  fi",
+    ] : []),
     '  git clone --quiet --shared --no-checkout -- "$PWD" "$pba_web_temp/checkout"',
     '  cd "$pba_web_temp/checkout"',
     '  git remote set-url origin "$pba_web_origin"',
-    '  git checkout --quiet -B staging "$GITHUB_SHA"',
-    vercelScript(target, "build"),
+    `  git checkout --quiet -B ${branch} "$GITHUB_SHA"`,
+    vercelScript(target, "build", !production),
+    ...(production ? ['  touch "$pba_web_temp/build-ready"'] : []),
     ") &",
     "pba_web_build_pid=$!",
   ];
 }
 
-function migrateScript(t: Extract<Target, { type: "prisma-migrate" }>, installDependencies = true): string {
+function migrateScript(
+  t: Extract<Target, { type: "prisma-migrate" }>,
+  installDependencies = true,
+  captureOutput = false,
+): string {
   // DATABASE_URL / DIRECT_URL come from the bound GitHub Environment's secrets.
   const inner = [cd(t.dir)];
   if (installDependencies) inner.push(INSTALL_MIGRATION_DEPS);
@@ -431,7 +449,8 @@ function migrateScript(t: Extract<Target, { type: "prisma-migrate" }>, installDe
       `(pnpm exec prisma migrate diff --from-config-datasource --to-migrations prisma/migrations --script || echo '(no diff / unavailable)')`,
     );
   }
-  inner.push("pnpm run db:migrate:deploy", "pnpm run db:migrate:status");
+  const deploy = "pnpm run db:migrate:deploy";
+  inner.push(captureOutput ? `${deploy} | tee ${MIGRATION_OUTPUT}` : deploy, "pnpm run db:migrate:status");
   if (t.health) inner.push(`curl -fsSL --retry 5 --retry-delay 5 --max-time 10 "${t.health}"`);
   return [`echo "▶ Migrate database"`, `( ${inner.join(" && ")} )`].join("\n");
 }
@@ -496,14 +515,20 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
   const parts: string[] = [SH];
   const split = opts.nisatsuStagingSentry === true && opts.event === "push" &&
     opts.repository?.toLowerCase() === "agy-llc/nisatsu" && ref === "refs/heads/staging";
-  const parallelWeb = !split && matched.overlap_vercel_build && opts.event === "push" && ref === "refs/heads/staging"
-    ? stagingVercelBuildTarget(config, "staging")
+  const branch = ref.slice("refs/heads/".length);
+  const webChain = !split && matched.overlap_vercel_build && opts.event === "push"
+    ? vercelBuildChain(config, branch)
     : undefined;
-  if (parallelWeb) parts.push(...startStagingVercelBuild(parallelWeb));
+  const productionWeb = branch === "main" ? webChain : undefined;
   const leadingTarget = config.targets[matched.order[0]!];
-  const installs = !parallelWeb && matched.prepare_dependencies && leadingTarget?.type === "fly"
+  const installs = (productionWeb || (!webChain && matched.prepare_dependencies)) && leadingTarget?.type === "fly"
     ? deployDependencyInstalls(config, matched.order, leadingTarget.dir) : [];
-  const prepareDependencies = installs.length > 0;
+  const productionBuild = productionWeb && installs.length > 0
+    ? { installs, migrationDir: productionWeb.migration.dir }
+    : undefined;
+  const parallelWeb = productionWeb && !productionBuild ? undefined : webChain?.web;
+  if (parallelWeb) parts.push(...startVercelBuild(parallelWeb, branch, productionBuild));
+  const prepareDependencies = !parallelWeb && installs.length > 0;
   if (prepareDependencies) {
     parts.push(
       'echo "▶ Prepare deployment dependencies"',
@@ -531,7 +556,15 @@ function buildDeployPlan(config: Config, ref: string, opts: PlanOptions): Deploy
       environment = target.environment;
     }
     if (parallelWeb && target === parallelWeb) {
-      parts.push('(', 'cd "$pba_web_temp/checkout"', vercelScript(parallelWeb, "after-build"), ')');
+      const publish = ['(', 'cd "$pba_web_temp/checkout"', vercelScript(parallelWeb, "after-build"), ')'];
+      if (productionBuild) {
+        parts.push(`if [ -f "$pba_web_temp/build-ready" ] && grep -Fqx 'No pending migrations to apply.' ${MIGRATION_OUTPUT}; then`, ...publish,
+          "else", vercelScript(parallelWeb, "full", false), "fi");
+      } else {
+        parts.push(...publish);
+      }
+    } else if (productionBuild && target.type === "prisma-migrate") {
+      parts.push(migrateScript(target, false, true));
     } else if (split && name === "web-staging" && target.type === "vercel") {
       parts.push(vercelScript(target, "before-build", !prepareDependencies));
       afterSentryBuild = [SH, vercelScript(target, "after-build")].join("\n");
