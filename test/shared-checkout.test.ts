@@ -271,6 +271,72 @@ test("component grouping respects event filtering, hosted fallback, and the assi
   }, "pool-only"), /same runner/);
 });
 
+test("a laptop Docker component uses its daemon and shares a checkout with Node gates", (t) => {
+  const { config, issues } = parseConfig({
+    version: 1,
+    defaults: { node: 24, pnpm: "10.34.9" },
+    ci: {
+      laptop_pool: {
+        components: ["ai"],
+        gates: ["scripts", "licenses"],
+        runner_labels: { ai: "slot-one", scripts: "slot-one", licenses: "slot-one" },
+        shared_checkout_with_component: { ai: ["scripts", "licenses"] },
+      },
+    },
+    components: {
+      ai: { dir: "ai", language: "python", docker: {
+        targets: ["production"], verify: "ci-verification", dependency_cache: "dependencies",
+      } },
+    },
+    gates: {
+      scripts: { type: "command", setup: "node", install: false, full_history: true, run: "echo scripts-ran" },
+      licenses: { type: "command", setup: "node", install: false, run: "echo licenses-ran" },
+    },
+  });
+  assert.ok(config, JSON.stringify(issues));
+  const options = { event: "pull_request", baseRef: "staging" };
+  const plan = buildPlan(config, "refs/pull/1/merge", options);
+  const fallback = selectRunnerJobs(plan, "pool-on-hosted", config.defaults.runner, config.ci.laptop_pool);
+  assert.equal(shareComponentCheckout(config, fallback, "pool-on-hosted"), fallback);
+  assert.equal(fallback.components[0]?.docker_cache?.stage, "dependencies");
+  assert.deepEqual(fallback.gates.map(({ id }) => id), ["scripts", "licenses"]);
+
+  const laptopPlan = buildPlan(config, "refs/pull/1/merge", { ...options, managedLaptopAttempt: true });
+  const laptop = selectRunnerJobs(laptopPlan, "pool-only", config.defaults.runner, config.ci.laptop_pool);
+  const grouped = shareComponentCheckout(config, laptop, "pool-only");
+  assert.deepEqual(grouped.components.map(({ id }) => id), ["ai"]);
+  assert.deepEqual(grouped.gates, []);
+  const job = grouped.components[0]!;
+  assert.equal(job.docker_cache, undefined);
+  assert.equal(job.setup, "node");
+  assert.equal(job.local_pnpm_store, true);
+  assert.equal(job.node, "24");
+  assert.equal(job.pnpm, "10.34.9");
+  assert.equal(job.fetch_depth, 0);
+  assert.deepEqual(job.runner, ["self-hosted", "Linux", "X64", "pba-ci", "slot-one"]);
+
+  const work = mkdtempSync(join(tmpdir(), "pba-shared-docker-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  writeFileSync(join(work, "docker"), [
+    "#!/bin/bash",
+    'printf "%s\\n" "$*"',
+    '[ "$6" != "ci-verification" ] || exit 42',
+    "",
+  ].join("\n"), { mode: 0o755 });
+  const result = spawnSync("bash", ["-c", job.script], {
+    encoding: "utf8",
+    env: {
+      PATH: [work, process.env.PATH].join(delimiter),
+      PBA_GATE_SHADOW_DATABASE_URL: "",
+      PBA_GATE_BASE_REF: "staging",
+      PBA_GATE_MERGE_GROUP_BASE_SHA: "",
+    },
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^ai failed/m);
+  assert.match(result.stdout, /--target production ai[\s\S]*--target ci-verification --no-cache-filter ci-verification ai[\s\S]*scripts-ran[\s\S]*licenses-ran/);
+});
+
 test("component grouping rejects database services and duplicate or ineligible gates", () => {
   const group = (gates: string[]) => ({
     laptop_pool: { ...componentRaw.ci.laptop_pool, shared_checkout_with_component: { app: gates } },

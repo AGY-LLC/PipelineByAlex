@@ -112,11 +112,20 @@ export function shareComponentCheckout(config: Config, jobs: CiJobs, mode: strin
     if (gates.length === 0) return component;
 
     const checks = [component, ...gates];
-    validateCheckGroup(checks, true);
+    const docker = component.setup === "none";
+    validateCheckGroup(checks, !docker);
+    if (docker) validateCheckGroup(gates, true);
+    const { setup, node, pnpm, cache_path, local_pnpm_store } = docker ? gates[0]! : component;
     for (const { id } of gates) grouped.add(id);
 
     return {
       ...component,
+      setup,
+      node,
+      pnpm,
+      cache_path,
+      local_pnpm_store,
+      docker_cache: undefined,
       fetch_depth: checks.some(({ fetch_depth }) => fetch_depth === 0) ? 0 : component.fetch_depth,
       script: sharedCheckScript([component, ...gates.map(({ id, script }) => ({
         id,
