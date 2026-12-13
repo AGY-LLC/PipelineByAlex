@@ -389,6 +389,14 @@ migrations, publishes the prebuilt output, and checks the deployed web app. This
 setting takes precedence over `prepare_dependencies`. The isolated Nisatsu
 Sentry build uses its existing sequence.
 
+`deploy.main.overlap_vercel_build: true` supports the equivalent chain in the
+production environment. The job prepares dependencies during Fly and starts the
+web build only when a bounded Prisma status check confirms the database is
+current. It publishes the early build after the usual Fly and migration checks
+and a Prisma result showing that the migration step had nothing to apply. It
+builds after migrations if the early status check is inconclusive or migrations
+run. Opt in when the build can finish before the updated Fly service is live.
+
 ---
 
 ## First-run troubleshooting
