@@ -17,6 +17,10 @@ on:
         description: Path to the declarative config in the caller repo.
         type: string
         default: pba.yml
+      preflight_script:
+        description: Optional shell script in the caller checkout to run before planning CI.
+        type: string
+        default: ''
       nisatsu_staging_sentry:
         description: Opt in to isolated Sentry source-map upload for the Nisatsu staging Vercel build.
         type: boolean
@@ -94,6 +98,20 @@ jobs:
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6
         with:
           node-version: 22
+
+      - name: Run repository preflight
+        if: ${{ inputs.preflight_script != '' }}
+        env:
+          PBA_PREFLIGHT_SCRIPT: ${{ inputs.preflight_script }}
+        shell: bash
+        run: |
+          workspace="$(realpath -- "$GITHUB_WORKSPACE")"
+          script="$(realpath -- "$workspace/$PBA_PREFLIGHT_SCRIPT")"
+          if [[ "$script" != "$workspace/"* || ! -f "$script" ]]; then
+            echo "The preflight script must be a file in the caller checkout." >&2
+            exit 1
+          fi
+          bash -eo pipefail "$script"
 
       - name: Install interpreter
         working-directory: .pba-tool

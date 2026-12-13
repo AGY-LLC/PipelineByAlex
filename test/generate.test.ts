@@ -1,12 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { hasErrors, parseConfig } from "../src/schema.js";
 import { generateFiles } from "../src/generate.js";
 import { buildCiWorkflow } from "../src/emit/ci.js";
 import { buildCallerWorkflow } from "../src/emit/caller.js";
-import type { CallerJob, Job } from "../src/emit/helpers.js";
+import type { CallerJob, Job, Step } from "../src/emit/helpers.js";
 
 function cfg(extra: Record<string, unknown> = {}) {
   return parseConfig({
@@ -192,6 +195,40 @@ test("mutable central ref warns", () => {
     central: { repo: "agy/agy-ci", ref: "main", bundle: "web-app" },
   });
   assert.ok(issues.some((i) => i.severity === "warning" && i.path === "central.ref"));
+});
+
+test("an opt-in preflight runs from the caller checkout before planning", () => {
+  const workflow = parseYaml(readFileSync(new URL("../.github/workflows/pipeline.yml", import.meta.url), "utf8"));
+  const steps: Step[] = workflow.jobs.plan.steps;
+  const step = steps.find(({ name }) => name === "Run repository preflight");
+  assert.ok(step);
+  assert.equal(step.if, "${{ inputs.preflight_script != '' }}");
+  assert.ok(steps.indexOf(step) < steps.findIndex(({ name }) => name === "Install interpreter"));
+  assert.equal(typeof step.run, "string");
+  const command = step.run as string;
+
+  const directory = mkdtempSync(join(tmpdir(), "pba-preflight-"));
+  try {
+    const workspace = join(directory, "workspace");
+    mkdirSync(workspace);
+    writeFileSync(join(workspace, "pass.sh"), "printf 'preflight ran'");
+    writeFileSync(join(workspace, "fail.sh"), "exit 23");
+    const outside = join(directory, "outside.sh");
+    writeFileSync(outside, "printf 'outside ran'");
+    symlinkSync(outside, join(workspace, "escaped.sh"));
+
+    const run = (script: string) => spawnSync("bash", ["-eo", "pipefail", "-c", command], {
+      cwd: workspace,
+      env: { ...process.env, GITHUB_WORKSPACE: workspace, PBA_PREFLIGHT_SCRIPT: script },
+      encoding: "utf8",
+    });
+    assert.equal(run("pass.sh").stdout, "preflight ran");
+    assert.equal(run("fail.sh").status, 23);
+    assert.equal(run("../outside.sh").status, 1);
+    assert.equal(run("escaped.sh").status, 1);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("central pipeline exposes a stable verify check and deploys only after it succeeds", () => {

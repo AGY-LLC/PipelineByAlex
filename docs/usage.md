@@ -128,6 +128,13 @@ The app repo must contain whatever the scripts call — `pnpm test`,
 `pnpm run typecheck`, a `Dockerfile` for docker components, `prisma` scripts for
 migrate targets, etc.
 
+### Early checks in the reusable workflow
+
+Pass `preflight_script` to run an optional shell script in the caller
+checkout before installing the interpreter or starting the CI matrix. Use it
+for checks that can run with the plan job’s Node.js and Bash tools. A failed
+preflight fails the required `ci / verify` check.
+
 ### Per-app secret checklist
 
 Before the first deploy run, make sure this repo can see the secrets *its*
