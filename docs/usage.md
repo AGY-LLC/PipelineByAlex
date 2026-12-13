@@ -321,6 +321,23 @@ runner during pickup.
 Pass `shared_checkout_gates` to apply the same grouping to hosted checks
 and to jobs that fall back to GitHub. Laptop checks run individually.
 
+### Reuse verified PR checks on staging if the queue result is unavailable
+
+A staging push can use the signed receipt from its same-repository PR if the
+pushed tree and its first parent match what passed on the PR. The latest PR CI
+run at merge time must have passed on its first attempt. Set
+`check_pull_request: 'true'` on the pinned `verify-merge-group` action
+and give the lookup job `contents: read`, `pull-requests: read`, and
+`attestations: read` in addition to `actions: read`. Pass the action's
+`pr_tree` to `pipeline.yml` as `verified_pr_tree` with
+`use_workflow_pin: true`. Use the same immutable revision for the action,
+the reusable workflow, and the PR receipt signer.
+
+The planner reuses checks selected by both `ci.reuse_pull_request` and
+`ci.reuse_merge_group`. Checks tied to an environment and staging deployment
+still run through the normal plan. A missing, expired, or mismatched receipt
+falls back to full checks.
+
 ### Reuse CI after a staging deployment
 
 For a reusable pipeline with a protected `staging` to `main` release flow,

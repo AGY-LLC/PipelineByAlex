@@ -50,6 +50,36 @@ test("promotion reuses the selected staging checks and preserves live checks and
   }
 });
 
+test("an exact signed PR covers only the staging checks permitted by both selections", () => {
+  const { config } = parseConfig({
+    ...raw,
+    components: { ...raw.components, app: { dir: "app", language: "node" } },
+    targets: { ...raw.targets, preview: { type: "vercel", mode: "cli", environment: "staging" } },
+    deploy: { ...raw.deploy, staging: { needs_ci: ["server", "integration", "audit"], order: ["preview"] } },
+    ci: {
+      reuse_merge_group: { components: ["server", "app"], gates: ["integration", "audit", "production"] },
+      reuse_pull_request: { base: "staging", components: ["server"], gates: ["integration"] },
+    },
+  });
+  assert.ok(config);
+  const tree = "1".repeat(40);
+  const pushed = { event: "push", checkoutTree: tree, verifiedPullRequestTree: tree };
+  const staging = "refs/heads/staging";
+  const full = buildPlan(config, staging, { event: "push" });
+  const reused = buildPlan(config, staging, pushed);
+  assert.deepEqual(reused.components.map((x) => x.id), ["app"]);
+  assert.deepEqual(reused.gates.map((x) => x.id), ["audit", "production"]);
+  assert.deepEqual(reused.deploy, full.deploy);
+  assert.equal(reused.deploy.enabled, true);
+  assert.equal(reused.deploy.environment, "staging");
+  assert.deepEqual(buildPlan(config, staging, { ...pushed, verifiedPullRequestTree: "2".repeat(40) }), full);
+  assert.deepEqual(buildPlan(config, "refs/heads/main", pushed), buildPlan(config, "refs/heads/main", { event: "push" }));
+  const queue = buildPlan(config, staging, { ...pushed, verifiedMergeGroupRun: "123" });
+  assert.deepEqual(queue.components, []);
+  assert.deepEqual(queue.gates.map((x) => x.id), ["production"]);
+  assert.deepEqual(queue.deploy, full.deploy);
+});
+
 test("the CLI matches the recorded configuration to the bytes used to plan", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pba-promotion-plan-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

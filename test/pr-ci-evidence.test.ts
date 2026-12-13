@@ -75,6 +75,78 @@ test("a passing PR and an identical queue tree use the same GitHub-verified rece
   assert.deepEqual(prepareEvidence(queueEnv, queueEvent, lookup, now), { verified_tree: tree });
 });
 
+test("a staging merge can reuse its own pre-merge signed PR receipt", () => {
+  const repo = { ...repository, id: 22 };
+  const stagingRef = "refs/heads/staging";
+  const stageEnv = { ...env, GITHUB_EVENT_NAME: "push", GITHUB_SHA: queueHead, GITHUB_REF: stagingRef,
+    GITHUB_WORKFLOW_REF: "AGY-LLC/example/.github/workflows/ci.yml@" + stagingRef };
+  const push = { repository: repo, ref: stagingRef, before: base, after: queueHead,
+    created: false, deleted: false, forced: false };
+  const pull = { number: 12, state: "closed", merge_commit_sha: queueHead, merged_at: "2026-12-12T07:45:00Z",
+    base: { ref: "staging", repo }, head: { sha: source, ref: "feature", repo } };
+  const passing = {
+    run_number: 19, event: "pull_request", path: ".github/workflows/ci.yml", head_sha: source,
+    head_branch: "feature", repository: repo, head_repository: repo, status: "completed",
+    conclusion: "success", run_attempt: 1, created_at: "2026-12-12T06:50:00Z", updated_at: "2026-12-12T07:01:00Z",
+    referenced_workflows: [{ sha: pipeline, path: "AGY-LLC/pipelinebyalex/.github/workflows/pipeline-pr-ci-reuse.yml@" + pipeline }],
+  };
+  const issued = prepareEvidence(prEnv, pullEvent, () => testedMergeCommit());
+  const commitPath = "/repos/agy-llc/example/git/commits/" + queueHead;
+  const pullsPath = "/repos/agy-llc/example/commits/" + queueHead + "/pulls?per_page=100";
+
+  function lookup({ related = [pull], parents = [{ sha: base }], stagedTree = tree,
+    signedAt = "2026-12-12T07:00:00Z", checkout = queueHead, builds = [passing] } = {}) {
+    return (args: string[]) => {
+      if (args[1] === commitPath) return JSON.stringify({ sha: checkout, tree: { sha: stagedTree }, parents });
+      if (args[1] === pullsPath) return JSON.stringify(related);
+      if (args[1]?.startsWith("/repos/agy-llc/example/actions/workflows/ci.yml/runs?")) {
+        const scope = new URLSearchParams(args[1].split("?")[1]);
+        assert.equal(scope.get("branch"), "feature");
+        assert.equal(scope.get("head_sha"), source);
+        assert.equal(scope.get("event"), "pull_request");
+        return JSON.stringify({ total_count: builds.length, workflow_runs: builds });
+      }
+      assert.deepEqual(args.slice(0, 2), ["attestation", "verify"]);
+      assert.ok(args.includes("refs/pull/12/merge"));
+      const digest = "sha256:" + createHash("sha256").update(readFileSync(args[2]!)).digest("hex");
+      assert.equal(digest, issued.digest);
+      return JSON.stringify(verifiedAt(signedAt));
+    };
+  }
+
+  assert.deepEqual(prepareEvidence(stageEnv, push, lookup(), now), { verified_tree: tree });
+  assert.deepEqual(prepareEvidence(stageEnv, push, lookup({ parents: [{ sha: base }, { sha: source }] }), now), { verified_tree: tree });
+  for (const incompatible of [
+    { parents: [{ sha: source }] },
+    { parents: [{ sha: base }, { sha: prHead }] },
+    { related: [pull, pull] },
+    { related: [{ ...pull, head: { ...pull.head, repo: { ...repo, id: 44 } } }] },
+    { related: [{ ...pull, base: { ref: "main", repo } }] },
+    { related: [{ ...pull, merge_commit_sha: prHead }] },
+    { signedAt: "2026-12-12T07:46:00Z" },
+    { signedAt: "2026-12-12T06:49:00Z" },
+    { builds: [passing, { ...passing, run_number: 20, conclusion: "failure" }] },
+    { builds: [passing, { ...passing, run_number: 20, status: "in_progress" }] },
+    { builds: [{ ...passing, referenced_workflows: [] }] },
+    { builds: [{ ...passing, run_attempt: 2 }] },
+    { signedAt: "2026-12-11T07:40:00Z" },
+    { stagedTree: "3".repeat(40) },
+    { checkout: prHead },
+  ]) {
+    assert.deepEqual(prepareEvidence(stageEnv, push, lookup(incompatible), now), {});
+  }
+  assert.deepEqual(prepareEvidence(stageEnv, { ...push, forced: true }, lookup(), now), {});
+  assert.deepEqual(prepareEvidence({ ...stageEnv, GITHUB_REF: "refs/heads/main" }, push, lookup(), now), {});
+});
+
+test("the staging lookup checks signed PR evidence only when configured and the queue has no result", () => {
+  const action = parse(readFileSync(".github/actions/verify-merge-group/action.yml", "utf8"));
+  assert.equal(action.inputs.check_pull_request.default, "false");
+  assert.equal(action.outputs.pr_tree.value, "${{ steps.pr.outputs.verified_tree }}");
+  assert.equal(action.runs.steps[1].if, "inputs.check_pull_request == 'true' && steps.verify.outputs.run_id == ''");
+  assert.equal(action.runs.steps[1].env.PBA_WORKFLOW_SHA, "${{ inputs.pba_ref }}");
+});
+
 test("a different base, tree, interpreter or PR number requires different evidence", () => {
   function digest(forEnv = prEnv, event = pullEvent, testedTree = tree) {
     const result = prepareEvidence(forEnv, event, () => testedMergeCommit(testedTree, event.pull_request.base.sha));

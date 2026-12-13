@@ -52,14 +52,76 @@ export function subject(scope, tree) {
   return JSON.stringify({ version: 1, repo, pipeline, base, target, sourceRef, tree }) + "\n";
 }
 
-export function hasFreshEvidence(results, now) {
+export function hasFreshEvidence(results, now, { earliest = 0, latest = now } = {}) {
   return Array.isArray(results) && results.some((entry) => {
     const timestamps = entry?.verificationResult?.verifiedTimestamps;
     return Array.isArray(timestamps) && timestamps.some((entry) => {
-      const age = now - Date.parse(entry?.timestamp);
-      return age >= 0 && age <= maximumAge;
+      const timestamp = Date.parse(entry?.timestamp);
+      const age = now - timestamp;
+      return age >= 0 && age <= maximumAge && timestamp >= earliest && timestamp <= latest;
     });
   });
+}
+
+function priorStagingPRRun(env, pull, repo, repoId, run) {
+  const suffix = "@refs/heads/staging";
+  const workflowRef = env.GITHUB_WORKFLOW_REF;
+  if (!workflowRef?.toLowerCase().startsWith(repo + "/") || !workflowRef.endsWith(suffix)) return;
+  const path = workflowRef.slice(repo.length + 1, -suffix.length);
+  if (!/^\.github\/workflows\/[\w.-]+\.ya?ml$/.test(path)) return;
+
+  const mergedAt = Date.parse(pull.merged_at);
+  const filename = path.split("/").at(-1);
+  const query = new URLSearchParams({ event: "pull_request", branch: pull.head.ref, head_sha: pull.head.sha, per_page: "100" });
+  const prefix = "/repos/" + repo + "/actions/workflows/" + filename + "/runs?";
+  const { total_count, workflow_runs: runs } = JSON.parse(run(["api", prefix + query]));
+  if (!Array.isArray(runs) || total_count !== runs.length ||
+      !runs.every((item) => Number.isSafeInteger(item.run_number) && Number.isFinite(Date.parse(item.created_at)))) return;
+
+  const [latest] = runs.filter((item) =>
+    item.event === "pull_request" && item.path === path && item.head_sha === pull.head.sha &&
+    item.head_branch === pull.head.ref && item.repository?.id === repoId && item.head_repository?.id === repoId &&
+    Date.parse(item.created_at) <= mergedAt,
+  ).sort((a, b) => b.run_number - a.run_number);
+  const workflow = /^agy-llc\/pipelinebyalex\/\.github\/workflows\/pipeline-pr-ci-(reuse|with-runner-fallback)\.yml@/;
+  if (latest?.status !== "completed" || latest.conclusion !== "success" || latest.run_attempt !== 1 ||
+      !(Date.parse(latest.updated_at) <= mergedAt) || !latest.referenced_workflows?.some((item) =>
+        item.sha === env.PBA_WORKFLOW_SHA && workflow.test(item.path?.toLowerCase()) &&
+        item.path.endsWith("@" + env.PBA_WORKFLOW_SHA),
+      )) return;
+
+  return { earliest: Date.parse(latest.created_at), latest: mergedAt };
+}
+
+function stagedPullScope(env, event, commit, run, now) {
+  const repo = env.GITHUB_REPOSITORY?.toLowerCase();
+  const repoId = event.repository?.id;
+  const { before: base, after: head } = event;
+  if (env.GITHUB_REF !== "refs/heads/staging" || event.ref !== env.GITHUB_REF ||
+      event.created !== false || event.deleted !== false || event.forced !== false ||
+      !isSha(base) || base === head || head !== env.GITHUB_SHA ||
+      !Number.isSafeInteger(repoId) || repoId <= 0) return;
+
+  const parents = commit.parents;
+  if (parents?.[0]?.sha !== base || parents.length > 2) return;
+  const related = JSON.parse(run(["api", "/repos/" + repo + "/commits/" + head + "/pulls?per_page=100"]));
+  if (!Array.isArray(related) || related.length >= 100) return;
+
+  const pulls = related.filter((pull) =>
+    pull.state === "closed" && pull.merge_commit_sha === head && pull.base?.ref === "staging" &&
+    pull.base.repo?.id === repoId && pull.head?.repo?.id === repoId && isSha(pull.head.sha) &&
+    typeof pull.head.ref === "string" && pull.head.ref.length > 0 &&
+    Number.isSafeInteger(pull.number) && pull.number > 0 &&
+    Number.isFinite(Date.parse(pull.merged_at)) && Date.parse(pull.merged_at) <= now,
+  );
+  if (pulls.length !== 1 || (parents.length === 2 && parents[1]?.sha !== pulls[0].head.sha)) return;
+  const [pull] = pulls;
+  const window = priorStagingPRRun(env, pull, repo, repoId, run);
+  if (!window) return;
+  return {
+    repo, base, target: "staging", sourceRef: "refs/pull/" + pull.number + "/merge",
+    pipeline: env.PBA_WORKFLOW_SHA, ...window,
+  };
 }
 
 function github(args) {
@@ -73,13 +135,22 @@ function github(args) {
 }
 
 export function prepareEvidence(env, event, run = github, now = Date.now()) {
-  const scope = receiptScope(env, event);
-  if (!scope) return {};
+  let scope = receiptScope(env, event);
+  const stagingPush = env.GITHUB_EVENT_NAME === "push" && env.GITHUB_REF === "refs/heads/staging" &&
+    event.ref === env.GITHUB_REF && event.after === env.GITHUB_SHA &&
+    event.created === false && event.deleted === false && event.forced === false;
+  if (!scope && !stagingPush) return {};
+  const repository = env.GITHUB_REPOSITORY?.toLowerCase();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? "") ||
+      event.repository?.full_name?.toLowerCase() !== repository ||
+      !isSha(env.GITHUB_SHA) || !isSha(env.PBA_WORKFLOW_SHA)) return {};
   try {
-    const path = "/repos/" + scope.repo + "/git/commits/" + scope.head;
+    const path = "/repos/" + repository + "/git/commits/" + env.GITHUB_SHA;
     const commit = JSON.parse(run(["api", path]));
     const tree = commit.tree?.sha;
-    if (commit.sha !== scope.head || !isSha(tree)) return {};
+    if (commit.sha !== env.GITHUB_SHA || !isSha(tree)) return {};
+    if (stagingPush) scope = stagedPullScope(env, event, commit, run, now);
+    if (!scope) return {};
     const receipt = subject(scope, tree);
     if (scope.issue) {
       const parents = commit.parents;
@@ -98,7 +169,7 @@ export function prepareEvidence(env, event, run = github, now = Date.now()) {
         "--source-ref", scope.sourceRef, "--predicate-type", predicateType,
         "--deny-self-hosted-runners", "--limit", "10", "--format", "json",
       ]));
-      return hasFreshEvidence(findings, now) ? { verified_tree: tree } : {};
+      return hasFreshEvidence(findings, now, scope) ? { verified_tree: tree } : {};
     } finally {
       rmSync(temp, { recursive: true, force: true });
     }
@@ -113,7 +184,7 @@ function main() {
   for (const [name, value] of Object.entries(result)) {
     appendFileSync(process.env.GITHUB_OUTPUT, name + "=" + value + "\n");
   }
-  if (process.env.GITHUB_EVENT_NAME === "merge_group") {
+  if (["merge_group", "push"].includes(process.env.GITHUB_EVENT_NAME)) {
     console.log(result.verified_tree
       ? "Verified recent PR CI for this source tree and base."
       : "No matching PR CI evidence. Running the full checks.");

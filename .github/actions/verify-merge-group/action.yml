@@ -4,10 +4,17 @@ inputs:
   pba_ref:
     description: Immutable revision shared by the reusable pipeline and its interpreter.
     required: true
+  check_pull_request:
+    description: Try the signed PR receipt when merge-group CI is unavailable.
+    required: false
+    default: 'false'
 outputs:
   run_id:
     description: Verified merge-group run ID, or empty if the push needs full CI.
     value: ${{ steps.verify.outputs.run_id }}
+  pr_tree:
+    description: Staged tree backed by the earlier signed same-repository PR receipt.
+    value: ${{ steps.pr.outputs.verified_tree }}
 runs:
   using: composite
   steps:
@@ -17,3 +24,10 @@ runs:
         GH_TOKEN: ${{ github.token }}
         PBA_REF: ${{ inputs.pba_ref }}
       run: node "$GITHUB_ACTION_PATH/verify.mjs"
+    - id: pr
+      if: inputs.check_pull_request == 'true' && steps.verify.outputs.run_id == ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PBA_WORKFLOW_SHA: ${{ inputs.pba_ref }}
+      run: node "$GITHUB_ACTION_PATH/../../scripts/pr-ci-evidence.mjs"

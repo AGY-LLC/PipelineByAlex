@@ -579,9 +579,9 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
   const laptopComponents = new Set(opts.managedLaptopAttempt ? config.ci.laptop_pool?.components : []);
   const prReuse = config.ci.reuse_pull_request;
   const matchingTarget = prReuse !== undefined && prReuse.base === baseRef;
-  const verifiedPR = matchingTarget && opts.event === "merge_group" &&
-    /^(?!0{40}$)[a-f0-9]{40}$/.test(opts.checkoutTree ?? "") &&
-    opts.checkoutTree === opts.verifiedPullRequestTree ? prReuse : undefined;
+  const verifiedTree = /^(?!0{40}$)[a-f0-9]{40}$/.test(opts.checkoutTree ?? "") &&
+    opts.checkoutTree === opts.verifiedPullRequestTree;
+  const verifiedPR = matchingTarget && opts.event === "merge_group" && verifiedTree ? prReuse : undefined;
   const components = Object.entries(config.components)
     .filter(([id]) => !verifiedPR?.components.includes(id))
     .map(([id, comp]) => componentEntry(id, comp, config, laptopComponents.has(id)));
@@ -594,22 +594,26 @@ export function buildPlan(config: Config, ref: string, opts: PlanOptions = {}): 
   const deploy = buildDeployPlan(config, ref, opts);
   const plan: Plan = { components, gates, smoke, deploy };
   if (matchingTarget && opts.event === "pull_request") plan.canAttestPullRequest = true;
-  const fromQueue = opts.event === "push" && ref === "refs/heads/staging" &&
-    /^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "");
+  const stagingPush = opts.event === "push" && ref === "refs/heads/staging";
+  const fromQueue = stagingPush && /^[1-9][0-9]*$/.test(opts.verifiedMergeGroupRun ?? "");
+  const fromPR = stagingPush && !fromQueue && prReuse?.base === "staging" && verifiedTree ? prReuse : undefined;
   const promotion = (opts.event === "push" && ref === "refs/heads/main") ||
     (opts.event === "pull_request" && baseRef === "main" && opts.headRef === "staging" &&
       /^refs\/pull\/[1-9][0-9]*\/merge$/.test(ref));
   const fromStaging = promotion && /^[1-9][0-9]*$/.test(opts.verifiedStagingRun ?? "");
-  const reuse = fromQueue ? config.ci.reuse_merge_group : fromStaging ? config.ci.reuse_staging : undefined;
+  const reuse = fromQueue || fromPR ? config.ci.reuse_merge_group : fromStaging ? config.ci.reuse_staging : undefined;
   if (!reuse) return plan;
-  const covered = (id: string) => fromQueue
+  const covered = (id: string) => fromQueue || fromPR
     ? gateApplies(config.gates[id]!, "pull_request", "staging")
     : gateApplies(config.gates[id]!, "push");
   return {
     ...plan,
-    components: components.filter(({ id }) => !reuse.components.includes(id)),
+    components: components.filter(({ id }) =>
+      !reuse.components.includes(id) || (fromPR !== undefined && !fromPR.components.includes(id)),
+    ),
     gates: gates.filter(({ id, environment }) =>
-      environment !== "" || !reuse.gates.includes(id) || !covered(id),
+      environment !== "" || !reuse.gates.includes(id) || !covered(id) ||
+      (fromPR !== undefined && !fromPR.gates.includes(id)),
     ),
   };
 }
