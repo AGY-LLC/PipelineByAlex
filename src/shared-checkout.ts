@@ -62,29 +62,31 @@ export function shareGateCheckout(
   if (selected.size !== value.length) {
     throw new Error("shared_checkout_gates contains duplicate gate IDs");
   }
-  const setup = laptopGates ? "node" : "none";
+  const setups = laptopGates ? ["none", "node"] : ["none"];
   for (const id of selected) {
     const gate = Object.hasOwn(config.gates, id) ? config.gates[id] : undefined;
-    if (gate?.type !== "command" || gate.setup !== setup || gate.environment) {
-      throw new Error(`Shared checkout requires a command gate with setup: ${setup} and no environment: ${id}`);
+    if (gate?.type !== "command" || !setups.includes(gate.setup) || gate.environment) {
+      throw new Error(`Shared checkout requires a command gate with setup: ${setups.join(" or ")} and no environment: ${id}`);
     }
   }
 
   const checks = entries.filter(({ id }) => selected.has(id));
   if (checks.length < 2) return entries;
 
-  const first = checks[0]!;
   const batchId = laptopGates ? "laptop-checks" : "source-checks";
   const otherJobs = entries.filter(({ id }) => !selected.has(id));
   if (otherJobs.some(({ id }) => id === batchId)) {
     throw new Error(`The shared checkout job conflicts with the ${batchId} gate`);
   }
-  validateCheckGroup(checks, Boolean(laptopGates));
+  validateCheckGroup(checks, false);
+  const nodeChecks = laptopGates ? checks.filter(({ setup }) => setup === "node") : [];
+  if (nodeChecks.length) validateCheckGroup(nodeChecks, true);
+  const setup = nodeChecks[0] ?? checks[0]!;
 
   return [...otherJobs, {
-    ...first,
+    ...setup,
     id: batchId,
-    fetch_depth: checks.some(({ fetch_depth }) => fetch_depth === 0) ? 0 : first.fetch_depth,
+    fetch_depth: checks.some(({ fetch_depth }) => fetch_depth === 0) ? 0 : setup.fetch_depth,
     script: sharedCheckScript(checks),
   }];
 }

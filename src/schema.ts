@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 // ---------------------------------------------------------------------------
@@ -153,6 +154,12 @@ const ciJobSelectionSchema = z.object({
   gates: z.array(z.string()).default([]),
 }).strict();
 
+const testShardGroupSchema = z.object({
+  shards: z.array(z.string().min(1)).min(1),
+  selector: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+  full_value: z.string().regex(/^[A-Za-z0-9_.-]+$/),
+}).strict();
+
 export const ciSchema = z
   .object({
     push: z.array(branchName).default([]),
@@ -174,6 +181,7 @@ export const ciSchema = z
       runner_labels: z.record(z.string(), z.string().min(1)).optional(),
       shared_checkout_gates: z.array(z.string()).min(2).optional(),
       shared_checkout_with_component: z.record(z.string(), z.array(z.string()).min(1)).optional(),
+      combine_test_shards: z.record(z.string(), testShardGroupSchema).optional(),
     }).optional(),
   })
   .strict();
@@ -383,6 +391,60 @@ export function hasErrors(issues: ValidationIssue[]): boolean {
   return issues.some((i) => i.severity === "error");
 }
 
+function laptopTestShardIssues(config: Config): ValidationIssue[] {
+  const pool = config.ci.laptop_pool;
+  if (!pool?.combine_test_shards) return [];
+
+  const issues: ValidationIssue[] = [];
+  const selected = new Set(pool.components);
+  const grouped = new Set<string>();
+  for (const [primaryId, { shards, selector }] of Object.entries(pool.combine_test_shards)) {
+    const path = `ci.laptop_pool.combine_test_shards.${primaryId}`;
+    const error = (message: string) => issues.push({ path, message, severity: "error" });
+    const ids = [primaryId, ...shards];
+    if (new Set(ids).size !== ids.length || ids.some((id) => grouped.has(id))) {
+      error("A component can occur only once across combined test shard groups");
+      continue;
+    }
+    for (const id of ids) grouped.add(id);
+
+    const components = ids.flatMap((id) =>
+      selected.has(id) && Object.hasOwn(config.components, id) ? [config.components[id]!] : [],
+    );
+    const [primary, ...additional] = components;
+    if (!primary || components.length !== ids.length || components.some((component) =>
+      component.language !== "node" || component.dir !== primary.dir || component.services?.postgres || component.docker,
+    )) {
+      error("Select Node components in the same directory and laptop pool without Docker or a database service");
+      continue;
+    }
+    const steps = primary.steps ?? [];
+    if (steps.filter((step) => step === "install").length !== 1 ||
+        steps.filter((step) => step === "test").length !== 1 ||
+        steps.indexOf("install") > steps.indexOf("test") || additional.some((component) =>
+          !isDeepStrictEqual(component.steps, ["install", "test"]) ||
+          Object.keys(component.env ?? {}).some((step) => step !== "test"),
+        ) || shards.some((id) => Object.hasOwn(pool.shared_checkout_with_component ?? {}, id))) {
+      error("The primary component must install before testing and additional shards must only install and test");
+      continue;
+    }
+
+    const testEnv = components.map(({ env }) => {
+      const { [selector]: shard, ...otherEnv } = env?.test ?? {};
+      return { shard, otherEnv };
+    });
+    const values = new Set(testEnv.map(({ shard }) => shard));
+    if (ids.some((_, index) => !values.has(`${index + 1}/${ids.length}`))) {
+      error(`${selector} must select every shard from 1/${ids.length} through ${ids.length}/${ids.length}`);
+      continue;
+    }
+    if (testEnv.some(({ otherEnv }) => !isDeepStrictEqual(otherEnv, testEnv[0]!.otherEnv))) {
+      error("All shards must have the same test environment apart from the selector");
+    }
+  }
+  return issues;
+}
+
 /**
  * Validate + normalize a raw parsed YAML object into a Config, then run
  * cross-field semantic checks (references must resolve, deploy order can't
@@ -479,6 +541,8 @@ export function parseConfig(raw: unknown): ParseResult {
       sharedLaptopGates.add(id);
     }
   }
+
+  issues.push(...laptopTestShardIssues(config));
 
   // Deploy chains: every needs_ci must be a real CI job; every order entry a
   // real target; vercel git-integration in an order is a no-op gate (warn).

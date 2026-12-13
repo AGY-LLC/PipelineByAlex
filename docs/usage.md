@@ -257,11 +257,12 @@ Use the optional `runner_labels` mapping to assign selected checks to
 specific slots. Each label is required in addition to the pool labels in
 laptop CI. Ordinary CI and hosted fallback use their configured runner.
 
-When selected Node command gates use the same slot, list them under
+When selected command gates use the same slot, list them under
 `ci.laptop_pool.shared_checkout_gates` to run their scripts in one laptop
-job. Use gates that can share a checkout and Node setup. Each gate runs in
-its own shell and any failed gate fails the job. Hosted fallback runs the
-individual gates on their configured runners.
+job. Use gates that can share a checkout and have `setup: node` or
+`setup: none`. The shared job sets up Node when any gate needs it. Each gate
+runs in its own shell and any failed gate fails the job. Hosted fallback runs
+the individual gates with their original setup and runners.
 
 Use `shared_checkout_with_component` to run Node command gates in the same
 laptop job as a Node component. Select the component and gates in the laptop
@@ -280,6 +281,31 @@ ci:
     shared_checkout_with_component:
       app: [app-unit]
 ```
+
+Use `combine_test_shards` when a Node component's test command supports both
+numbered shards and a full suite. The laptop keeps the primary component's
+steps and installs once before testing the full suite. Ordinary CI and hosted
+fallback keep the original numbered shards and their configured runners.
+
+```yaml
+ci:
+  laptop_pool:
+    components: [app, app-jest-2]
+    runner_labels:
+      app: laptop-slot-2
+      app-jest-2: laptop-slot-2
+    combine_test_shards:
+      app:
+        shards: [app-jest-2]
+        selector: APP_JEST_SHARD
+        full_value: full
+```
+
+Configure the primary and additional components in the same directory.
+Their `env.test.APP_JEST_SHARD` values must cover `1/2` and `2/2`, and
+the rest of the test environment must match. Give each additional shard
+`steps: [install, test]`. The repository's test command must run the
+entire suite when the selector is `full`.
 
 The workflow starts ordinary hosted checks while waiting for the laptop.
 It cancels unavailable attempts and runs the selected checks on GitHub.

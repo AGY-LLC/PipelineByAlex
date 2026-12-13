@@ -109,6 +109,38 @@ test("laptop Node gates share one checkout while hosted fallback runs them indiv
   assert.equal(unselected.issues[0]?.path, "ci.laptop_pool.shared_checkout_gates");
 });
 
+test("a laptop gate with no toolchain setup can share a Node checkout", () => {
+  const { config, issues } = parseConfig({
+    version: 1,
+    ci: {
+      laptop_pool: {
+        gates: ["docker", "licenses"],
+        shared_checkout_gates: ["docker", "licenses"],
+      },
+    },
+    gates: {
+      docker: { type: "command", setup: "none", full_history: true, run: "echo docker-ran" },
+      licenses: { type: "command", setup: "node", dir: "src", install: false, run: "echo licenses-ran" },
+    },
+  });
+  assert.deepEqual(issues, []);
+  assert.ok(config);
+  const plan = buildPlan(config, "refs/pull/1/merge", { event: "pull_request" });
+  const laptop = selectRunnerJobs(plan, "pool-only", config.defaults.runner, config.ci.laptop_pool);
+  const [job] = shareGateCheckout(config, laptop.gates, undefined, "pool-only");
+  assert.equal(job?.setup, "node");
+  assert.equal(job?.local_pnpm_store, true);
+  assert.equal(job?.cache_path, "src/pnpm-lock.yaml");
+  assert.equal(job?.fetch_depth, 0);
+  const result = spawnSync("bash", ["-c", job!.script], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /docker-ran[\s\S]*licenses-ran/);
+
+  const fallback = selectRunnerJobs(plan, "pool-on-hosted", config.defaults.runner, config.ci.laptop_pool);
+  assert.deepEqual(shareGateCheckout(config, fallback.gates, undefined, "pool-on-hosted").map(({ id, setup }) => [id, setup]),
+    [["docker", "none"], ["licenses", "node"]]);
+});
+
 const componentRaw = {
   version: 1,
   ci: {
