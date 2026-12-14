@@ -96,7 +96,18 @@ test("a completed check and a running check on one runner count as one slot", as
   assert.equal(calls.at(-1)?.path, "runs/42/cancel");
 });
 
-test("an opted-in queue still has the original completion deadline", async () => {
+test("accepts the exact aggregate proof visible at the completion deadline", async () => {
+  const completed = { ...laptop, status: "completed", conclusion: "success" };
+  const { result, calls } = attempt([
+    ...Array.from({ length: 5 }, () => [completed]),
+    [completed, proof],
+  ]);
+  assert.equal((await result).outcome, "passed");
+  assert.equal(calls.filter(({ method }) => method === "GET").length, 6);
+  assert.equal(calls.some(({ path }) => path.endsWith("/cancel")), false);
+});
+
+test("cancels an opted-in queue after one last read at its deadline", async () => {
   const jobs = [
     { ...laptop, runner_id: 73 },
     { ...laptop, runner_id: 74 },
@@ -104,7 +115,7 @@ test("an opted-in queue still has the original completion deadline", async () =>
   ];
   const { result, calls } = attempt(Array.from({ length: 6 }, () => jobs), 2);
   assert.equal((await result).outcome, "fallback");
-  assert.equal(calls.filter(({ method }) => method === "GET").length, 5);
+  assert.equal(calls.filter(({ method }) => method === "GET").length, 6);
   assert.equal(calls.at(-1)?.path, "runs/42/cancel");
 });
 

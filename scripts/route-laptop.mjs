@@ -18,7 +18,6 @@ export async function routeLaptop({
   const started = attempt?.startedAt ?? now();
   let runId;
   let leaveRunning = false;
-  let checkResumedAttempt = Boolean(attempt);
   let queueHasCapacity = false;
   try {
     if (attempt) {
@@ -38,8 +37,9 @@ export async function routeLaptop({
       log("Laptop attempt " + runId);
     }
     const deadline = Math.min(started + completionMs, now() + observationMs);
-    while (!signal?.aborted && (checkResumedAttempt || now() < deadline)) {
-      checkResumedAttempt = false;
+    while (!signal?.aborted) {
+      // A final read can see verification that completed after the last poll.
+      const finalObservation = now() >= deadline;
       let jobs = [];
       try {
         const response = await request("GET", "runs/" + runId + "/attempts/1/jobs?per_page=100", undefined, signal);
@@ -64,6 +64,7 @@ export async function routeLaptop({
         }
         return fallback("The laptop could not complete verification.");
       }
+      if (finalObservation) break;
       const assigned = poolJobs.filter(({ status }) => status === "in_progress" || status === "completed");
       if (laptopSlots > 0 && !queueHasCapacity) {
         const runners = new Set(assigned.map(({ runner_id }) => runner_id)
