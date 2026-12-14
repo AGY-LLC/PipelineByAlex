@@ -4,7 +4,7 @@ import { test } from "node:test";
 const modulePath = new URL("../.github/actions/verify-staging-promotion/verify.mjs", import.meta.url).href;
 const { findVerifiedPromotionRun } = await import(modulePath) as {
   findVerifiedPromotionRun(
-    get: (path: string) => Promise<unknown>,
+    get: (path: string, apiVersion?: string) => Promise<unknown>,
     context: Record<string, unknown>,
   ): Promise<{ runId: number; configHash: string } | undefined>;
 };
@@ -68,9 +68,13 @@ function api({
   commit?: { sha: string; tree: { sha: string } };
 } = {}) {
   const visited: string[] = [];
-  const get = async (path: string) => {
+  const get = async (path: string, apiVersion?: string) => {
     visited.push(path);
-    if (path.endsWith("/commits/" + target + "/pulls?per_page=100")) return pulls;
+    if (path.endsWith("/commits/" + target + "/pulls?per_page=100")) {
+      assert.equal(apiVersion, "2022-11-28", "This REST version retains merge_commit_sha");
+      return pulls;
+    }
+    assert.equal(apiVersion, undefined, "Other lookups use the default REST version");
     if (path.endsWith("/git/commits/" + target)) return commit;
     if (path.includes("/actions/workflows/ci.yml/runs?")) return { workflow_runs: runs };
     if (path.endsWith("/actions/runs/123/attempts/2/jobs?per_page=100")) return { jobs };
