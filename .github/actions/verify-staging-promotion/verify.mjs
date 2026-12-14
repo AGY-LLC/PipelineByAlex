@@ -1,5 +1,6 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const sha = /^[0-9a-f]{40}$/;
 const validId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -32,6 +33,43 @@ function successfulJob(jobs, name, source) {
   const [job] = matches;
   if (matches.length === 1 && job.head_sha === source && job.status === "completed" &&
       job.conclusion === "success") return job;
+}
+
+async function configurationProofs(get, root, job) {
+  const checkId = job.check_run_url?.match(/\/check-runs\/([1-9][0-9]*)$/)?.[1];
+  if (!checkId) return;
+  const annotations = await get(root + "/check-runs/" + checkId + "/annotations?per_page=100");
+  if (annotations.length >= 100) return;
+  return annotations.filter((item) => item.title === "PBA staging CI configuration");
+}
+
+async function originalStagingVerification(get, root, run, verify) {
+  const attempt = run.run_attempt;
+  const started = Date.parse(verify.started_at);
+  const completed = Date.parse(verify.completed_at);
+  if (attempt < 2 || !validId(verify.id) || verify.run_id !== run.id || verify.run_attempt !== attempt ||
+      !(started <= completed && completed < Date.parse(run.run_started_at)) ||
+      !verify.steps?.some((step) => step.name === "Record verified staging configuration" &&
+        step.status === "completed" && step.conclusion === "success")) return;
+
+  // A deployment-only rerun can carry the verification job forward under a
+  // new check ID. GitHub copies the execution data, but omits its annotations.
+  const { jobs, total_count: count } = await get(root + "/actions/runs/" + run.id + "/jobs?filter=all&per_page=100");
+  if (jobs.length !== count || jobs.some((job) => job.run_attempt > attempt)) return;
+
+  const history = jobs.filter((job) => job.name === verify.name && job.run_id === run.id);
+  const verificationAt = (n) =>
+    successfulJob(history.filter((job) => job.run_attempt === n), verify.name, verify.head_sha);
+  if (verificationAt(attempt)?.id !== verify.id) return;
+
+  const earlierAttempts = history.filter((job) =>
+    validId(job.run_attempt) && job.run_attempt < attempt &&
+    job.started_at === verify.started_at && job.completed_at === verify.completed_at,
+  );
+  if (!earlierAttempts.length) return;
+
+  const original = verificationAt(Math.min(...earlierAttempts.map((job) => job.run_attempt)));
+  if (original && isDeepStrictEqual(original.steps, verify.steps)) return original;
 }
 
 export async function findVerifiedPromotionRun(get, context) {
@@ -78,11 +116,12 @@ export async function findVerifiedPromotionRun(get, context) {
   const verify = successfulJob(jobs, "ci / verify", source);
   if (!verify || !successfulJob(jobs, "ci / deploy", source)) return;
 
-  const checkId = verify.check_run_url?.match(/\/check-runs\/([1-9][0-9]*)$/)?.[1];
-  if (!checkId) return;
-  const annotations = await get(root + "/check-runs/" + checkId + "/annotations?per_page=100");
-  const proofs = annotations.filter((item) => item.title === "PBA staging CI configuration");
-  if (proofs.length === 1 && proofs[0].annotation_level === "notice" &&
+  let proofs = await configurationProofs(get, root, verify);
+  if (proofs?.length === 0) {
+    const original = await originalStagingVerification(get, root, candidate, verify);
+    if (original) proofs = await configurationProofs(get, root, original);
+  }
+  if (proofs?.length === 1 && proofs[0].annotation_level === "notice" &&
       /^[0-9a-f]{64}$/.test(proofs[0].message ?? "")) {
     return { runId: candidate.id, configHash: proofs[0].message };
   }
