@@ -18,7 +18,8 @@ async function stagingHead(get, root, { event, ref, head, payload }, repositoryI
   }
   if (event === "push" && ref === "refs/heads/main" && payload.ref === ref && payload.after === head &&
       !payload.created && !payload.deleted && !payload.forced) {
-    const pulls = await get(root + "/commits/" + head + "/pulls?per_page=100");
+    // GitHub REST 2026-03-10 removed merge_commit_sha from pull request responses.
+    const pulls = await get(root + "/commits/" + head + "/pulls?per_page=100", "2022-11-28");
     const promotions = pulls.filter((pr) =>
       pr.merged_at && pr.merge_commit_sha === head && isPromotion(pr, repositoryId),
     );
@@ -92,12 +93,12 @@ async function main() {
     GITHUB_EVENT_PATH, GITHUB_API_URL, GITHUB_OUTPUT, GITHUB_SERVER_URL, GH_TOKEN, PBA_REF } = process.env;
   try {
     const payload = JSON.parse(readFileSync(GITHUB_EVENT_PATH, "utf8"));
-    const get = async (path) => {
+    const get = async (path, apiVersion = "2026-03-10") => {
       const response = await fetch(GITHUB_API_URL + path, {
         headers: {
           Authorization: "Bearer " + GH_TOKEN,
           Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2026-03-10",
+          "X-GitHub-Api-Version": apiVersion,
         },
         signal: AbortSignal.timeout(6000),
         redirect: "error",
