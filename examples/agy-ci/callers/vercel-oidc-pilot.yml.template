@@ -1,0 +1,57 @@
+name: Vercel OIDC preview pilot
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  preview:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging' && github.ref_protected }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: vercel-oidc-pilot
+    permissions:
+      id-token: write
+    env:
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_OIDC_PILOT_PROJECT_ID }}
+      VERCEL_TELEMETRY_DISABLED: '1'
+    steps:
+      - name: Prepare static pilot
+        shell: bash
+        env:
+          PILOT_TEAM: ${{ vars.VERCEL_OIDC_PILOT_TEAM_ID }}
+          PILOT_POLICY: ${{ vars.VERCEL_OIDC_PILOT_POLICY_ID }}
+          PILOT_AUDIENCE: ${{ vars.VERCEL_OIDC_PILOT_AUDIENCE }}
+        run: |
+          test -n "$PILOT_TEAM"
+          test -n "$PILOT_POLICY"
+          test -n "$PILOT_AUDIENCE"
+          test -n "$VERCEL_PROJECT_ID"
+          install -d "$RUNNER_TEMP/oidc-pilot/.vercel/output/static"
+          cd "$RUNNER_TEMP/oidc-pilot"
+          printf '{"version":3}\n' > .vercel/output/config.json
+          printf '%s\n' "$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" > .vercel/output/static/pilot.txt
+          env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            npm install --ignore-scripts --global vercel@55.0.0
+
+      - name: Exchange for a Vercel CLI token
+        uses: vercel/authenticate-cli-action@1d60c0e74a487523ecfe0345df7d8045e187d70a
+        with:
+          team: ${{ vars.VERCEL_OIDC_PILOT_TEAM_ID }}
+          policy: ${{ vars.VERCEL_OIDC_PILOT_POLICY_ID }}
+          audience: ${{ vars.VERCEL_OIDC_PILOT_AUDIENCE }}
+
+      - name: Deploy and verify disposable preview
+        shell: bash
+        run: |
+          test -n "${VERCEL_TOKEN:-}"
+          cd "$RUNNER_TEMP/oidc-pilot"
+          url="$(env -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            vercel deploy --prebuilt --target=preview --yes)"
+          [[ "$url" =~ ^https://[a-z0-9-]+\.vercel\.app/?$ ]]
+          actual="$(env -u VERCEL_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+            curl --fail --silent --show-error --max-time 15 --retry 3 --retry-all-errors "${url%/}/pilot.txt")"
+          expected="$(cat .vercel/output/static/pilot.txt)"
+          test "$actual" = "$expected"
+          printf 'Verified preview: %s\n' "$url"
