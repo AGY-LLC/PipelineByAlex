@@ -1,0 +1,10 @@
+{
+  "name": "devbyalex",
+  "version": "0.13.0",
+  "source_ref": "993d184d1d91d4cb1b21dd2768bab389b6a14e09",
+  "source_path": "https://github.com/AGY-LLC/DevByAlex",
+  "updated_at": "2026-12-02T21:53:51Z",
+  "managed_skills": "accessibility-critique create-demo dev-auth dev-goal dev-scaffold dev-todo dev-tweak dev-update feature-loop fix-errors init-ai ios-audit issue-checker launch-acceptance launch-compliance launch-observability launch-readiness launch-store-assets launch-submit launch-verify launch-visual-qa live-triage marketer-brand-generation marketer-copywriting media plan-design plan-guide plan-spec plan-wireframes prose-check scout seo-audit staging-smoke-test test-suite-developer uiux-audit uiux-redesign",
+  "managed_agents": "design-critic.md explorer.md feature-builder.md feature-implementer.md feature-validator.md integration-validator.md test-author.md",
+  "managed_tools": ""
+}

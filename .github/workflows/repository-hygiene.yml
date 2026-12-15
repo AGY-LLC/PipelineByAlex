@@ -1,0 +1,35 @@
+name: Repository hygiene
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  tracked-files:
+    name: Tracked dotenv and verification artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - name: Reject tracked verification artifacts
+        shell: bash
+        run: |
+          files=$(git ls-files -- verification-artifacts/ docs/acceptance-runs/ docs/visual-qa/) || exit 1
+          if [ -n "$files" ]; then
+            printf 'Save verification evidence as a CI artifact or in ignored local storage. Remove these tracked files:\n%s\n' "$files" >&2
+            exit 1
+          fi
+      - name: Reject tracked local dotenv files
+        shell: bash
+        run: |
+          files=$(git ls-files -- ':(glob)**/.env' ':(glob)**/.env.local' ':(glob)**/.env.*.local') || exit 1
+          if [ -n "$files" ]; then
+            printf 'Keep local dotenv files outside source control. Remove these tracked files:\n%s\n' "$files" >&2
+            exit 1
+          fi
