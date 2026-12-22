@@ -29,9 +29,13 @@ function preflight(scope, runtime) {
     ['shared-lock', 'single-dispatcher'].includes(runtime.coordination.mode);
 }
 
+function routed(scope, item) {
+  return item?.workspace === scope.workspace && scope.teams.includes(item.team)
+    && item.repository === scope.repository;
+}
+
 function matches(scope, i) {
-  return present(i.id) && scope.workspace === i.workspace && scope.teams.includes(i.team)
-    && i.repository === scope.repository;
+  return present(i.id) && routed(scope, i);
 }
 
 // Legacy Ready records predate these fields. Never ignore contradictory
@@ -52,8 +56,24 @@ function queue(scope, issues) {
     Date.parse(age(a)) - Date.parse(age(b)) || (a.id < b.id ? -1 : 1)).map(i => i.id);
 }
 
+// A new finding can be complete enough to track before it can be reproduced.
+// The caller supplies the result of a live duplicate search, including PRs.
+function intake(scope, issues, report) {
+  if (!routed(scope, report) ||
+      !['scan', 'written', 'draft', 'clean'].includes(report.kind) ||
+      !issues.every(i => matches(scope, i))) throw Error('Invalid intake route');
+  if (report.kind === 'clean' || issues.length || report.duplicate === true || report.openPR === true)
+    return { create: false };
+  if (report.duplicate !== false || report.openPR !== false ||
+      !Array.isArray(report.missing) || !report.missing.every(present) ||
+      typeof report.pendingDecision !== 'boolean') throw Error('Incomplete intake checks');
+  if (report.kind === 'draft') return { create: true, state: 'Draft' };
+  if (report.pendingDecision) return { create: true, state: 'Waiting on Alex' };
+  return { create: true, state: report.missing.length ? 'Triage' : 'Open' };
+}
+
 function ready(i) {
-  return ['Open', 'Triage'].includes(i.state) && i.openPR === false && i.claim === null &&
+  return i.state === 'Open' && i.openPR === false && i.claim === null &&
     i.duplicate === false &&
     i.pendingDecision === false && i.verifiedScope === true && i.independentlyTestable === true &&
     i.newScope === false && (i.defect === false || (i.defect === true && i.reproduced === true));
@@ -132,7 +152,7 @@ function delivered(scope, issue, evidence) {
       r.live === true && r.accepted === true && present(r.proof));
 }
 
-export function check({ action, scope, issues, batch, evidence, runtime, run, pr, target, remote, saved }) {
+export function check({ action, scope, issues, report, batch, evidence, runtime, run, pr, target, remote, saved }) {
   if (!present(scope?.workspace) || !unique(scope.teams) || !present(scope.repository) ||
       scope.repository !== scope.checkout || scope.complete !== true || !Array.isArray(issues) ||
       (issues.length && !unique(issues.map(i => i.id)))) throw Error('Invalid context or incomplete data');
@@ -140,6 +160,7 @@ export function check({ action, scope, issues, batch, evidence, runtime, run, pr
   const one = issues.length === 1 && matches(scope, i) && clear(i);
   switch (action) {
     case 'preflight': return preflight(scope, runtime);
+    case 'intake': return intake(scope, issues, report);
     case 'checkpoint': return issues.length === 1 && checkpoint(scope, i, remote);
     case 'resume': return one && recorded(scope, i, remote, saved);
     case 'ready': return one && ready(i);
@@ -178,6 +199,11 @@ Use live, trusted JSON {scope, issues, ...} from the runner. No writes or creden
 scope = {workspace, teams, repository, checkout, base, complete} with matching repository IDs.
 issues[] = {id, workspace, team, repository, state, hold, prHold, blocked, version, ...}
 preflight   Check scheduled runtime, live IDs, tracker, privacy and coordination
+intake      Return {create, state?} for a new report. Pass matching issues only.
+            report = {workspace, team, repository, kind, duplicate, openPR, pendingDecision, missing}
+            kind = scan | written | draft | clean. List missing details by name, [] if complete.
+            Set duplicate and openPR false only after checking the source, symptom and prior work.
+            No creation on a match. Preserve existing claims and holds.
 ready       Check existing scope, reproduction and independent testability
 queue       Ordered eligible Ready IDs, optionally restricted to target (issue ID)
 start       Check a claim after the runner's exclusive claim operation
