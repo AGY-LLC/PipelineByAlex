@@ -44,6 +44,9 @@ first gated on `needs_ci`. A single red CI/test/gate job blocks the whole chain.
 See [`pba.example.yml`](./pba.example.yml) for a full monorepo example (server +
 mobile app + python ai-service, Fly + Vercel + Prisma migrations + EAS).
 
+Keep annual review reminders in the application repository. The pipeline
+examples cover delivery and require no issue tracker credentials.
+
 ## Modes
 
 **Central / runtime-interpreted (recommended)**: app repos commit a declarative
